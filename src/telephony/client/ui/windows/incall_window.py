@@ -152,6 +152,8 @@ class InCallWindow(Adw.Window):
         self.setup_ui()
 
         self.connect("close-request", self.on_close_req)
+        self.connect("map", self.on_mapped)
+        self.connect("unmap", self.on_unmapped)
 
         self.sys_state = SystemStateService()
         self.is_locked = self.sys_state.is_locked
@@ -768,14 +770,16 @@ class InCallWindow(Adw.Window):
 
             is_silenced = p_data.get("silenced", False)
 
-            caller_norm = normalize_number(p_data["number"])
+            caller_norm = normalize_number(p_data["number"]) if p_data["number"] else ""
             override_volume = False
 
             try:
                 priority_list = self.gsettings_mgr.get_notification_override_dnd_bypass_contacts()
                 for p in priority_list:
-                    p_num = normalize_number(p.get("number", ""))
-                    if p_num and p_num == caller_norm:
+                    if not caller_norm or not p.get("number"):
+                        continue
+                    p_num = normalize_number(p["number"])
+                    if p_num == caller_norm:
                         override_volume = True
                         break
             except Exception as e:
@@ -809,13 +813,15 @@ class InCallWindow(Adw.Window):
         self.refresh_pills()
 
     def bg_call_is_silenced(self, path, c_data):
-        caller_norm = normalize_number(c_data["number"])
+        caller_norm = normalize_number(c_data["number"]) if c_data["number"] else ""
         override_volume = False
         try:
             priority_list = self.gsettings_mgr.get_notification_override_dnd_bypass_contacts()
             for p in priority_list:
-                p_num = normalize_number(p.get("number", ""))
-                if p_num and p_num == caller_norm:
+                if not caller_norm or not p.get("number"):
+                    continue
+                p_num = normalize_number(p["number"])
+                if p_num == caller_norm:
                     override_volume = True
                     break
         except Exception as e:
@@ -1329,6 +1335,12 @@ class InCallWindow(Adw.Window):
             self.maybe_repeat_knock()
 
         return True
+
+    def on_mapped(self, _window):
+        logger.info("[InCall] Call window is on screen")
+
+    def on_unmapped(self, _window):
+        logger.info("[InCall] Call window left the screen")
 
     def on_lock_changed(self, monitor, is_locked):
         self.is_locked = is_locked

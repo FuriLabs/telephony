@@ -962,8 +962,10 @@ class OfonoManager(GObject.Object):
         except Exception as e:
             logger.warning(f"[OfonoManager] Priority caller check failed: {e}")
             return False
+        if not number:
+            return False
         norm_num = normalize_number(number)
-        return any(norm_num and normalize_number(p.get("number", "")) == norm_num
+        return any(norm_num and p.get("number") and normalize_number(p["number"]) == norm_num
                    for p in priority_list)
 
     def check_priority_call(self, number):
