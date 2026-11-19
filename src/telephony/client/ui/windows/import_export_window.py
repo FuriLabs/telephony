@@ -340,7 +340,14 @@ class ImportExportDialog:
         if len(rows) == 1:
             rows[0][1]()
             return
-        self.show_choices(_("Export to {fmt}").format(fmt=dest_format), rows, description=description)
+        names = {
+            "linux_chatty_calls": _("Linux - Chatty/Calls"),
+            "linux_telephony": _("Linux - Telephony"),
+            "android": _("Android"),
+            "ios": _("iOS"),
+        }
+        self.show_choices(_("Export to {fmt}").format(fmt=names.get(dest_format, dest_format)),
+                          rows, description=description)
 
     def open_export_file_chooser(self, dest_format, export_type):
         dialog = Gtk.FileChooserNative(title=_("Export File"), transient_for=self.app_window, action=Gtk.FileChooserAction.SAVE)
