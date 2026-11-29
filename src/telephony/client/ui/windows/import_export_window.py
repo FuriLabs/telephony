@@ -211,7 +211,19 @@ class ImportExportDialog:
             rows.append((_("Select SMS/MMS file"), lambda: self.open_file_chooser("android_sms"), None))
         if self.mode_calls:
             rows.append((_("Select Call history file"), lambda: self.open_file_chooser("android_calls"), None))
-        self.show_choices(_("Import From Android"), rows)
+        if self.mode_calls and not self.mode_messages:
+            where = _("On the Android phone, install SMS Backup & Restore by SyncTech and"
+                      " let it save a backup. Copy the call history XML onto this phone,"
+                      " then pick it below.")
+        elif self.mode_messages and not self.mode_calls:
+            where = _("On the Android phone, install SMS Backup & Restore by SyncTech and"
+                      " let it save a backup. Copy the messages XML onto this phone, then"
+                      " pick it below.")
+        else:
+            where = _("On the Android phone, install SMS Backup & Restore by SyncTech and let"
+                      " it save a backup. It saves one XML file for messages and another one"
+                      " for call history. Copy the one you need onto this phone, then pick it below.")
+        self.show_choices(_("Import From Android"), rows, description=where)
 
     def ask_import_ios(self):
         rows = [(_("Direct USB Import (Recommended)"), self.start_ios_usb_import, None)]
@@ -219,7 +231,17 @@ class ImportExportDialog:
             rows.append((_("Select SMS/MMS file"), lambda: self.open_file_chooser("ios_sms"), None))
         if self.mode_calls:
             rows.append((_("Select Call history file"), lambda: self.open_file_chooser("ios_calls"), None))
-        self.show_choices(_("Import From iOS"), rows)
+        if self.mode_calls and not self.mode_messages:
+            where = _("Direct USB Import is easiest: connect the iPhone and unlock it."
+                      " Picking a file instead needs the call history taken out of an"
+                      " unencrypted Finder or iTunes backup, where the files have"
+                      " scrambled names.")
+        else:
+            where = _("Direct USB Import brings the pictures too; picking a file brings text"
+                      " only. Inside a Finder or iTunes backup the files have scrambled"
+                      " names, so pull them out with a backup extractor first, and do not"
+                      " encrypt the backup.")
+        self.show_choices(_("Import From iOS"), rows, description=where)
 
     def start_ios_usb_import(self):
         run_in_background(IOSBackupExtractor.check_connection, on_complete=self.on_ios_connection_checked)
