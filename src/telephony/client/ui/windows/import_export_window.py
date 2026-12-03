@@ -233,19 +233,25 @@ class ImportExportDialog:
 
                 sms_path, calls_path, manifest_path = IOSBackupExtractor.find_databases(tmp_dir)
 
+                messages_ok = False
+                calls_ok = False
                 messages_msg = _("No SMS database found in backup.")
                 calls_msg = _("No Call History database found in backup.")
 
                 if sms_path and os.path.exists(sms_path):
                     GLib.idle_add(lambda: self.app_window.notify_loading(_("Importing iPhone SMS...")))
-                    _ok, messages_msg = self.app_window.daemon.import_ios_sms(sms_path, manifest_path, tmp_dir)
+                    messages_ok, messages_msg = self.app_window.daemon.import_ios_sms(sms_path, manifest_path, tmp_dir)
 
                 if calls_path and os.path.exists(calls_path):
                     GLib.idle_add(lambda: self.app_window.notify_loading(_("Importing iPhone Calls...")))
-                    _ok, calls_msg = self.app_window.daemon.import_ios_calls(calls_path)
+                    calls_ok, calls_msg = self.app_window.daemon.import_ios_calls(calls_path)
 
                 GLib.idle_add(self.app_window.hide_loading)
-                GLib.idle_add(lambda msg=f"{messages_msg}\n{calls_msg}": self.app_window.notify_success(msg))
+                told = f"{messages_msg}\n{calls_msg}"
+                if messages_ok or calls_ok:
+                    GLib.idle_add(lambda msg=told: self.app_window.notify_success(msg))
+                else:
+                    GLib.idle_add(lambda msg=told: self.app_window.notify_error(msg))
 
             except Exception as e:
                 logger.error(f"[IOS Import] Exception: {e}")
