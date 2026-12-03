@@ -253,7 +253,7 @@ def present_choice_sheet(parent, title, build_rows, description=None):
     page = Adw.PreferencesPage()
     group = Adw.PreferencesGroup()
     if description:
-        group.set_description(description)
+        group.set_description(GLib.markup_escape_text(description))
     page.add(group)
     toolbar.set_content(page)
 
