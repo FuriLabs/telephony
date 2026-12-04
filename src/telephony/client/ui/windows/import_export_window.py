@@ -17,7 +17,9 @@ from gettext import gettext as _
 from telephony.shared.utils.thread_utils import run_in_background
 from telephony.client.ui.windows.import_wizard_window import ImportWizardWindow
 from telephony.client.utils.exporter_android_utils import export_android_sms, export_android_calls
-from telephony.client.utils.exporter_local_utils import (export_linux_chatty, export_linux_calls, export_linux_telephony)
+from telephony.client.utils.exporter_local_utils import (in_data_dir, export_linux_chatty,
+                                                        export_linux_calls, export_linux_telephony,
+                                                        relax_permissions)
 from telephony.client.utils.ios_extractor_utils import IOSBackupExtractor
 
 
@@ -104,7 +106,18 @@ class ImportExportDialog:
 
         def on_resp(d, r):
             if r == Gtk.ResponseType.ACCEPT:
-                path = d.get_file().get_path()
+                f = d.get_file()
+                path = f.get_path() if f else None
+                if not path:
+                    self.app_window.notify_error(_("Export failed."))
+                    GLib.idle_add(lambda: d.destroy() or False)
+                    return
+
+                if in_data_dir(path, self.db.get_data_dir()):
+                    self.app_window.notify_error(
+                        _("That folder holds the live databases. Choose another place for the export."))
+                    GLib.idle_add(lambda: d.destroy() or False)
+                    return
 
                 def task():
                     entries = self.db.get_blocked_numbers()
@@ -349,13 +362,22 @@ class ImportExportDialog:
         def on_resp(d, r):
             if r == Gtk.ResponseType.ACCEPT:
                 f = d.get_file()
-                self.run_export_task(dest_format, export_type, f.get_path())
+                self.run_export_task(dest_format, export_type, f.get_path() if f else None)
             GLib.idle_add(lambda: d.destroy() or False)
 
         dialog.connect("response", on_resp)
         dialog.show()
 
     def run_export_task(self, dest_format, export_type, file_path):
+        if not file_path:
+            self.app_window.notify_error(_("Export failed."))
+            return
+
+        if in_data_dir(file_path, self.db.get_data_dir()):
+            self.app_window.notify_error(
+                _("That folder holds the live databases. Choose another place for the export."))
+            return
+
         self.app_window.notify_loading(_("Exporting..."))
 
         def task():
@@ -483,10 +505,19 @@ class ImportExportDialog:
     def on_export_file_response(self, dialog, response, source_uid):
         if response == Gtk.ResponseType.ACCEPT:
             f = dialog.get_file()
-            run_in_background(self.export_all_task, f.get_path(), source_uid)
+            run_in_background(self.export_all_task, f.get_path() if f else None, source_uid)
         GLib.idle_add(lambda: dialog.destroy() or False)
 
     def export_all_task(self, path, source_uid=None):
+        if not path:
+            GLib.idle_add(lambda: self.app_window.notify_error(_("Export failed.")))
+            return
+
+        if in_data_dir(path, self.db.get_data_dir()):
+            GLib.idle_add(lambda: self.app_window.notify_error(
+                _("That folder holds the live databases. Choose another place for the export.")))
+            return
+
         try:
             vcards = self.app_window.db.get_all_vcards(source_uid)
 
@@ -496,12 +527,19 @@ class ImportExportDialog:
 
             full_content = "".join(v + "\n" for v in vcards)
 
-            temp_path = path + ".tmp"
-            with open(temp_path, "w", encoding="utf-8") as f:
-                f.write(full_content)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp_path, path)
+            handle, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)),
+                                                 prefix=".telephony-export-")
+            os.close(handle)
+            try:
+                relax_permissions(temp_path)
+                with open(temp_path, "w", encoding="utf-8") as f:
+                    f.write(full_content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temp_path, path)
+            finally:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
 
             GLib.idle_add(lambda: self.app_window.notify_success(_("Exported {count} contacts").format(count=len(vcards))))
         except Exception as e:
