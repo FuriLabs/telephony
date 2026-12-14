@@ -5,8 +5,6 @@
 # Bardia Moshiri <bardia@furilabs.com>
 # Alaraajavamma <aki@urheiluaki.fi>
 
-"""CLI commands for Listen."""
-
 from gi.repository import GLib, Gio
 from telephony.shared.constants import DAEMON_BUS_NAME, DAEMON_OBJECT_PATH, DAEMON_INTERFACE
 

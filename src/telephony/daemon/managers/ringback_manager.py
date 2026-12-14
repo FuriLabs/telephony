@@ -20,9 +20,6 @@ LOOP_DELAY_MS = 1500
 
 
 class RingbackManager(GObject.Object):
-    """
-    Manages ringback tone generation for outgoing calls using GStreamer playbin and PulseAudio.
-    """
 
     def __init__(self, ofono_manager, gsettings_mgr=None):
         super().__init__()

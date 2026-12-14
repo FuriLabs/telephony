@@ -140,7 +140,6 @@ def unescape_value(value):
 
 
 def parse_vcard_string(vcard_str, source_uid):
-    """Extract contact details (UID, name, phones, emails, and generated vcard hash) from a serialized vcard string, as delivered by the D-Bus book views whose signals carry vcards."""
     vcard = unfold_vcard(vcard_str)
 
     real_uid = None

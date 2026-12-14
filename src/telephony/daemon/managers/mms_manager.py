@@ -66,9 +66,6 @@ MIME_EXTENSION_MAP = {
 
 
 class MmsManager(GObject.Object):
-    """
-    Manages MMS sending, receiving, and storage, interfacing with ofono and mmsd.
-    """
     __gsignals__ = {
         "message-received": (GObject.SignalFlags.RUN_FIRST, None, (str, object, str, str, object, str)),
     }

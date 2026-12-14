@@ -1000,7 +1000,6 @@ class InCallWindow(Adw.Window):
         self.update_state()
 
     def pick_quick_response(self, anchor, callback, target_path=None):
-        """Invoke callback with a quick response message, showing a picker when several exist. target_path names the call the message goes to when it is not the featured one, so the sheet's caller strip shows the actual recipient instead of whoever is on the line."""
         messages = self.gsettings_mgr.get_reject_call_messages()
         if not messages:
             messages = [_("I can't talk right now.")]

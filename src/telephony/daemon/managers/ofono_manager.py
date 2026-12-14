@@ -48,9 +48,6 @@ SMS_SEND_TIMEOUT_MS = 30000
 
 
 class OfonoManager(GObject.Object):
-    """
-    Manages voice calls, SMS, and USSD via ofono.
-    """
     __gsignals__ = {
         "incoming-message": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "connection-status": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),

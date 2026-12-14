@@ -31,9 +31,6 @@ HISTORY_COLUMNS = ("id", "number", "name", "direction", "duration",
 
 
 class DatabaseManager(GObject.Object):
-    """
-    Manages SQLite databases for settings, calls, messages, contacts, and blocklist.
-    """
 
     __gsignals__ = {
         "history-updated": (GObject.SignalFlags.RUN_FIRST, None, ()),
@@ -567,12 +564,7 @@ class DatabaseManager(GObject.Object):
             return []
 
     def thread_participants(self, parts):
-        """Drops this device from a group thread so a conversation has one key.
-
-        An incoming group message lists everyone but the receiver, while an
-        outgoing one is addressed to everyone, so without this the same
-        conversation gets two keys and shows up as two threads.
-        """
+        """An incoming group message lists everyone but the receiver while an outgoing one is addressed to everyone, so the same conversation would otherwise get two keys."""
         if len(parts) < 2:
             return parts
 
@@ -712,16 +704,7 @@ class DatabaseManager(GObject.Object):
 
     def complete_incoming_download(self, msg_id, body, attachments, status,
                                    sender=None, remote_number=None):
-        """Fills in a message that was stored while it was still downloading.
-
-        The thread is rewritten too: a notification carries only the sender, so
-        a group MMS is announced against that one number and only the fetched
-        body says who else was on it. Leaving the old key would strand the
-        message in a one-to-one thread.
-
-        The row stays an MMS whether or not the fetch produced an attachment,
-        because it was announced by a WAP push and nothing else can be.
-        """
+        """A notification carries only the sender, so a group MMS is announced against that one number and the thread has to be rekeyed once the fetched body names everyone else."""
         if self.refuse_write("complete_incoming_download"):
             return False
         try:
@@ -1512,7 +1495,7 @@ class DatabaseManager(GObject.Object):
             return False
 
     def forget_vanished_books(self, known_source_uids):
-        """Drop the cached contacts of books the registry no longer has. A book that is only switched off keeps its rows, so switching it back on costs no resync, but a book that was deleted or whose account was removed leaves rows nothing ever reads again. Favourites and the other number lists are left alone, because the same numbers usually come back under a new book."""
+        """A book that is only switched off keeps its rows, so switching it back on costs no resync. Favourites and the other number lists are left alone, because the same numbers usually come back under a new book."""
         if self.refuse_write("forget_vanished_books"):
             return 0
         if not known_source_uids:
