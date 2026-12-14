@@ -5,14 +5,19 @@
 # Bardia Moshiri <bardia@furilabs.com>
 # Alaraajavamma <aki@urheiluaki.fi>
 
+import json
+import shutil
 import sqlite3
 import os
 import tempfile
+import zipfile
 from datetime import timedelta, timezone
 from pathlib import Path
 from gettext import gettext as _
 from telephony.shared.utils.log_utils import logger
 from telephony.shared.utils.datetime_utils import parse_timestamp
+from telephony.shared.utils.attachment_entry_utils import attachment_file
+from telephony.shared.constants import NEVER_HAPPENED
 
 
 def dt_to_unix(ts_str):
@@ -303,6 +308,63 @@ def snapshot_database(source_db, dest_db_path):
             source.close()
 
 
+def bundle_name(wanted, taken):
+    if wanted not in taken:
+        return wanted
+    stem, ext = os.path.splitext(wanted)
+    nth = 2
+    while f"{stem}-{nth}{ext}" in taken:
+        nth += 1
+    return f"{stem}-{nth}{ext}"
+
+
+def pack_attachments(staged_db, bundle):
+    connection = sqlite3.connect(staged_db)
+    try:
+        rows = connection.execute(
+            "SELECT id, attachments FROM messages WHERE attachments IS NOT NULL"
+            " AND attachments != '[]'").fetchall()
+
+        packed = {}
+        taken = set()
+        for row_id, raw in rows:
+            try:
+                stored = json.loads(raw)
+            except Exception as e:
+                logger.warning(f"Unreadable attachment list in export: {e}")
+                continue
+
+            rewritten = []
+            for entry in stored:
+                path = attachment_file(entry)
+                if not path or not os.path.isfile(path):
+                    continue
+
+                name = packed.get(path)
+                if name is None:
+                    name = bundle_name(os.path.basename(path), taken)
+                    taken.add(name)
+                    packed[path] = name
+                    bundle.write(path, f"attachments/{name}")
+                rewritten.append(f"attachments/{name}")
+
+            connection.execute("UPDATE messages SET attachments = ? WHERE id = ?",
+                               (json.dumps(rewritten), row_id))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def drop_unsent(db_path):
+    held = ",".join("?" for _ in NEVER_HAPPENED)
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(f"DELETE FROM messages WHERE status IN ({held})", NEVER_HAPPENED)
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def export_linux_telephony(db_manager, dest_db_path, is_messages=True):
     try:
         data_dir = db_manager.get_data_dir()
@@ -314,11 +376,22 @@ def export_linux_telephony(db_manager, dest_db_path, is_messages=True):
         handle, staging = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(dest_db_path)),
                                            prefix=".telephony-export-")
         os.close(handle)
+        work = tempfile.mkdtemp(prefix="telephony-export-")
         try:
             relax_permissions(staging)
-            snapshot_database(source_db, staging)
+            if is_messages:
+                staged = os.path.join(work, "messages.db")
+                snapshot_database(source_db, staged)
+                drop_unsent(staged)
+                with zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as bundle:
+                    pack_attachments(staged, bundle)
+                    bundle.write(staged, "messages.db")
+            else:
+                snapshot_database(source_db, staging)
+
             os.replace(staging, dest_db_path)
         finally:
+            shutil.rmtree(work, ignore_errors=True)
             if os.path.exists(staging):
                 os.remove(staging)
 
