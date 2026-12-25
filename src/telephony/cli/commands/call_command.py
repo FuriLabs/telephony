@@ -5,8 +5,6 @@
 # Bardia Moshiri <bardia@furilabs.com>
 # Alaraajavamma <aki@urheiluaki.fi>
 
-"""CLI commands for Call."""
-
 import json
 from gi.repository import GLib, Gio
 from telephony.cli.cli_utils import get_proxy, report

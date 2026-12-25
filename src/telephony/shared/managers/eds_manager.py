@@ -625,7 +625,6 @@ class EdsManager(GObject.Object):
                 if info["enabled"]}
 
     def forget_books_the_registry_lost(self, all_books=None):
-        """Let the database drop what belongs to books the registry no longer has. Deleting a book or removing its account leaves its contacts cached here, and nothing reads them again, so they only grow the file."""
         if not self.owns_live_views or not self.db_ref:
             return
         try:
@@ -927,7 +926,7 @@ class EdsManager(GObject.Object):
         }
 
     def book_writable(self, uid):
-        """Ask an open book whether it takes changes. A remote server can hand out books it will not let anyone write, like the ones Nextcloud keeps for accounts and recent contacts, and the backend reports that per book. The source carries no such answer, so a book that is not open yet is taken as writable and the backend refuses the save if it is not."""
+        """A remote server can hand out books it will not let anyone write, like the ones Nextcloud keeps for accounts and recent contacts, and only the backend reports it. A book it will not answer for is taken as writable, because the backend refuses the save itself if it is not."""
         with self.books_lock:
             record = self.books.get(uid)
         if not record:
@@ -944,7 +943,7 @@ class EdsManager(GObject.Object):
             return True
 
     def account_name_for(self, info):
-        """Name the account a remote book belongs to. The parent of a book is a collection source, which the registry keeps alongside the books, so the chain is walked until a source carries a display name. A book added on its own has one of the backend stubs as its parent and no name to inherit, so its own server host is the only thing that tells two of them apart."""
+        """A book's parent is a collection source, so the chain is walked until one carries a display name. A book added on its own inherits a backend stub with no name, leaving its server host as the only thing telling two apart."""
         if info.get("is_local"):
             return ""
 
@@ -1329,7 +1328,7 @@ class EdsManager(GObject.Object):
         return self.db_ref.search_contacts_db(query, limit=limit, offset=offset)
 
     def read_only_source_uids(self):
-        """Books that refuse changes. A remote backend drops its connection once a sync is done, so being disconnected says nothing about writing: the write lands in the local cache and the backend goes back online to push it. Only a book the backend itself offers for reading, or one whose login or certificate it rejected, really has to be refused."""
+        """A remote backend drops its connection once a sync is done, so being disconnected says nothing about whether a book takes writes."""
         uids = set()
         for item in self.get_sources_info():
             if item.get("name") == "Andromeda Contacts":

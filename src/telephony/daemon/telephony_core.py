@@ -735,8 +735,6 @@ class TelephonyCore:
         )
 
     def group_display_name(self, number):
-        """Names a group thread the way the conversation list does, so the
-        notification and the list agree on what the thread is called."""
         parts = [p.strip() for p in str(number).split(",") if p.strip()]
         custom = self.db.get_group_name(parts) if self.db else None
         if custom:
