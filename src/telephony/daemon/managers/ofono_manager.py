@@ -721,6 +721,7 @@ class OfonoManager(GObject.Object):
         state = props.get("State", "unknown")
 
         is_silenced = False
+        is_hidden = False
 
         if state in ["incoming", "waiting"]:
             if self.db.is_blocked(number, kind="calls"):
@@ -741,9 +742,11 @@ class OfonoManager(GObject.Object):
                 elif uc_action in ["hide", "silence"]:
                     logger.info(f"[OfonoManager] Automatically silencing unknown caller: {number}")
                     is_silenced = True
+                    is_hidden = uc_action == "hide"
 
             if is_silenced and self.is_priority_number(number):
                 is_silenced = False
+                is_hidden = False
 
             self.check_priority_call(number)
             self.check_repeated_call_bypass(number)
@@ -768,6 +771,7 @@ class OfonoManager(GObject.Object):
             "answered": (state == "active"),
             "proxy": call_proxy,
             "silenced": is_silenced,
+            "hidden": is_hidden,
             "anonymous": (self._dial_hides_id or str(raw_number).startswith("#31#")) if is_outgoing else withheld,
             "multiparty": bool(props.get("Multiparty", False)),
             "was_conference": bool(props.get("Multiparty", False)),

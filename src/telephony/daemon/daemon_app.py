@@ -58,6 +58,10 @@ class DaemonApp(Gio.Application):
         return False
 
     def on_global_call_added(self, _manager, path, _props):
+        call = self.core.ofono.active_calls.get(path) if self.core and self.core.ofono else None
+        if call and call.get("hidden"):
+            logger.info("[Daemon] Unknown caller set to hide, leaving the call window closed")
+            return
         self.show_incall_ui()
 
     def show_incall_ui(self):
