@@ -58,6 +58,10 @@ class DaemonApp(Gio.Application):
         return False
 
     def on_global_call_added(self, _manager, path, _props):
+        call = self.core.ofono.active_calls.get(path) if self.core and self.core.ofono else None
+        if call and call.get("hidden"):
+            logger.info("[Daemon] Unknown caller set to hide, leaving the call window closed")
+            return
         self.show_incall_ui()
 
     def show_incall_ui(self):
@@ -68,7 +72,8 @@ class DaemonApp(Gio.Application):
             return
 
         try:
-            app_info.launch(None, None)
+            started = app_info.launch(None, None)
+            logger.info(f"[Daemon] Asked for the call window, launch returned {started}")
         except Exception as e:
             logger.error(f"[Daemon] Could not start the call window: {e}")
 

@@ -721,6 +721,7 @@ class OfonoManager(GObject.Object):
         state = props.get("State", "unknown")
 
         is_silenced = False
+        is_hidden = False
 
         if state in ["incoming", "waiting"]:
             if self.db.is_blocked(number, kind="calls"):
@@ -741,9 +742,11 @@ class OfonoManager(GObject.Object):
                 elif uc_action in ["hide", "silence"]:
                     logger.info(f"[OfonoManager] Automatically silencing unknown caller: {number}")
                     is_silenced = True
+                    is_hidden = uc_action == "hide"
 
             if is_silenced and self.is_priority_number(number):
                 is_silenced = False
+                is_hidden = False
 
             self.check_priority_call(number)
             self.check_repeated_call_bypass(number)
@@ -768,6 +771,7 @@ class OfonoManager(GObject.Object):
             "answered": (state == "active"),
             "proxy": call_proxy,
             "silenced": is_silenced,
+            "hidden": is_hidden,
             "anonymous": (self._dial_hides_id or str(raw_number).startswith("#31#")) if is_outgoing else withheld,
             "multiparty": bool(props.get("Multiparty", False)),
             "was_conference": bool(props.get("Multiparty", False)),
@@ -962,8 +966,10 @@ class OfonoManager(GObject.Object):
         except Exception as e:
             logger.warning(f"[OfonoManager] Priority caller check failed: {e}")
             return False
+        if not number:
+            return False
         norm_num = normalize_number(number)
-        return any(norm_num and normalize_number(p.get("number", "")) == norm_num
+        return any(norm_num and p.get("number") and normalize_number(p["number"]) == norm_num
                    for p in priority_list)
 
     def check_priority_call(self, number):
