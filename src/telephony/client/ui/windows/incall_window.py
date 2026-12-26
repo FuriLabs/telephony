@@ -747,8 +747,10 @@ class InCallWindow(Adw.Window):
 
         is_unknown = self.call_history[self.active_path]["name"] == _("Unknown")
 
+        hidden_number = p_data.get("anonymous") and not any(c.isdigit() for c in str(p_data["number"]))
+
         self.lbl_name.set_text(self.call_history[self.active_path]["name"])
-        self.lbl_number.set_text(p_data["number"])
+        self.lbl_number.set_text(_("Hidden number") if hidden_number else p_data["number"])
 
         has_incoming = any(c[2]["state"] == "incoming" for c in sorted_c)
         if len(calls) > 1 and has_incoming and not self.manual_hangup:
