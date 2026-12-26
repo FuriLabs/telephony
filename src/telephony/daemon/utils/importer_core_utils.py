@@ -48,8 +48,8 @@ def get_calls_db_path():
 
 
 def parse_generic_timestamp(ts):
-    if not ts:
-        return format_timestamp()
+    if ts is None or (isinstance(ts, str) and not ts.strip()):
+        return None
 
     try:
         if isinstance(ts, str) and not ts.replace(".", "", 1).isdigit() and not ts.lstrip("-").isdigit():
@@ -70,4 +70,4 @@ def parse_generic_timestamp(ts):
         return format_timestamp(datetime.fromtimestamp(ts_float))
     except Exception as e:
         logger.warning(f"[Importer] Error parsing timestamp {ts}: {e}")
-        return format_timestamp()
+        return None
