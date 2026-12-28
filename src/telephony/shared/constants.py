@@ -44,3 +44,6 @@ CAPTURE_SHEET_HEIGHT = 800
 CONTACT_SHEET_HEIGHT = 650
 
 BLOCKLIST_SETTLE_MS = 400
+
+NEVER_HAPPENED = ("draft", "scheduled")
+SETTLED_ON_ARRIVAL = {"sending": "failed", "downloading": "download_failed"}

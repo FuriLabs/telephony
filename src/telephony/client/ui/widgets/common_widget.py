@@ -23,6 +23,7 @@ def install_sheet_host(window):
 
     host = Adw.BottomSheet()
     host.set_modal(True)
+    host.set_show_drag_handle(False)
     host.set_content(content)
     window.set_content(host)
     window.sheet_toast_overlay = None
@@ -252,7 +253,7 @@ def present_choice_sheet(parent, title, build_rows, description=None):
     page = Adw.PreferencesPage()
     group = Adw.PreferencesGroup()
     if description:
-        group.set_description(description)
+        group.set_description(GLib.markup_escape_text(description))
     page.add(group)
     toolbar.set_content(page)
 
@@ -492,6 +493,19 @@ class EntryListGroup(Adw.PreferencesGroup):
         expander.set_title(values.get(self.fields[0]["key"], ""))
         if len(self.fields) > 1:
             expander.set_subtitle(values.get(self.fields[1]["key"], ""))
+
+
+def book_label(source):
+    name = source.get("name") or source.get("uid") or ""
+    account = source.get("account") or ""
+    if not account or account == name:
+        return name
+    return f"{name} · {account}"
+
+
+def book_subtitle(source, extra=None):
+    bits = [b for b in (source.get("account") or "", extra or "") if b]
+    return " · ".join(bits)
 
 
 def translate_phone_label(label):

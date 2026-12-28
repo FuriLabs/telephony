@@ -74,6 +74,24 @@ class ImportWizardWindow(Adw.NavigationPage):
         lbl_info.set_justify(Gtk.Justification.CENTER)
         self.content_box.append(lbl_info)
 
+        if self.import_type == "chatty":
+            where = _("If Chatty is on this phone, use System Database. To bring messages"
+                      " from another Linux phone, copy two things onto this phone:"
+                      " ~/.purple/chatty/db/chatty-history.db and the mms folder from"
+                      " ~/.local/share/chatty. Then use Custom Database Backup, which asks"
+                      " for the database first and the folder after.")
+        else:
+            where = _("If Calls is on this phone, use System Database. To bring the history"
+                      " from another Linux phone, copy ~/.local/share/calls/records.db onto"
+                      " this phone and use Custom Database Backup.")
+
+        lbl_where = Gtk.Label(label=where)
+        lbl_where.add_css_class("dim-label")
+        lbl_where.add_css_class("caption")
+        lbl_where.set_wrap(True)
+        lbl_where.set_xalign(0)
+        self.content_box.append(lbl_where)
+
         card = Adw.PreferencesGroup()
 
         row_sys = Adw.ActionRow(title=_("System Database"))
@@ -155,7 +173,7 @@ class ImportWizardWindow(Adw.NavigationPage):
         card.add(row_mms)
 
         row_skip = Adw.ActionRow(title=_("Skip Attachments"))
-        row_skip.set_subtitle(_("Import SMS and texts only"))
+        row_skip.set_subtitle(_("Use this phone's folder"))
 
         def on_skip():
             self.custom_mms_path = ""

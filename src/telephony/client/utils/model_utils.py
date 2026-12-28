@@ -66,9 +66,6 @@ def call_ending_text(reason, kind=None):
 
 
 class CallItem(GObject.Object):
-    """
-    Model representing a single call history item.
-    """
 
     def __init__(self, call_id, number, name, direction, duration, full_ts, display_time, is_divider=False, label=None, anonymous=False, multiparty=False, transferred=False, disconnect_reason=None):
         super().__init__()
@@ -103,9 +100,6 @@ class CallItem(GObject.Object):
 
 
 class ContactItem(GObject.Object):
-    """
-    Model representing a contact.
-    """
 
     def __init__(self, uid, first_name, last_name, phone, is_favorite=False, source_uid=None):
         super().__init__()
@@ -127,13 +121,10 @@ class ContactItem(GObject.Object):
 
 
 class ConversationItem(GObject.Object):
-    """
-    Model representing a conversation thread.
-    """
 
     def __init__(self, number, name, last_msg, timestamp, unread_count, status=None,
                  has_name=False):
-        """Initialize the conversation item. has_name says the name came from a contact or a group the user named, rather than standing in for one, which is what decides whether a row can be shown without its number."""
+        """has_name says the name came from a contact or a group the user named, rather than standing in for one."""
         super().__init__()
         self.number = number
         self.name = name
@@ -159,9 +150,6 @@ class ConversationItem(GObject.Object):
 
 
 class MessageItem(GObject.Object):
-    """
-    Model representing a single message.
-    """
 
     def __init__(self, msg_id, direction, body, timestamp, status, is_divider=False, subject=None, attachments=None, sender=None, scheduled_timestamp=None):
         super().__init__()

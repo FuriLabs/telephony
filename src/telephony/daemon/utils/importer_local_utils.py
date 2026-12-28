@@ -27,6 +27,18 @@ CHATTY_STATUS_DRAFT = 1
 CHATTY_THREAD_GROUP = 1
 
 
+def free_destination(att_dir, name):
+    candidate = os.path.join(att_dir, name)
+    if not os.path.exists(candidate):
+        return candidate
+
+    stem, ext = os.path.splitext(name)
+    nth = 2
+    while os.path.exists(os.path.join(att_dir, f"{stem}-{nth}{ext}")):
+        nth += 1
+    return os.path.join(att_dir, f"{stem}-{nth}{ext}")
+
+
 def copy_attachments(db_manager, source_paths, prefix):
     copied = []
     att_dir = os.path.join(db_manager.get_data_dir(), "attachments")
@@ -36,16 +48,46 @@ def copy_attachments(db_manager, source_paths, prefix):
                 logger.warning(f"[Importer] Attachment missing, skipping: {src}")
                 continue
             os.makedirs(att_dir, exist_ok=True)
-            dest = os.path.join(att_dir, f"{prefix}_{os.path.basename(src)}")
-            if not os.path.exists(dest):
-                shutil.copy2(src, dest)
+            dest = free_destination(att_dir, f"{prefix}_{os.path.basename(src)}")
+            shutil.copy2(src, dest)
             copied.append(dest)
         except Exception as e:
             logger.warning(f"[Importer] Failed to copy attachment {src}: {e}")
     return copied
 
 
-def read_chatty_history(c, tables, chatty_data_dir):
+def chatty_attachment_path(stored, chatty_data_dir, mms_dir):
+    """Chatty records an attachment path relative to its own data folder, as mms/<folder>/<file>."""
+    if not stored:
+        return None
+
+    raw = str(stored)
+    if ".." in raw.split("/"):
+        logger.warning(f"[Importer] Chatty attachment path leaves its folder, skipping: {raw}")
+        return None
+
+    tail = raw.split("/mms/")[-1] if "/mms/" in raw else raw
+    parts = [part for part in tail.split("/") if part]
+    if not parts:
+        return None
+
+    candidates = [raw] if os.path.isabs(raw) else []
+    candidates.append(os.path.join(chatty_data_dir, raw))
+    candidates.append(os.path.join(mms_dir, *parts))
+    if parts[0] == "mms" and len(parts) > 1:
+        candidates.append(os.path.join(mms_dir, *parts[1:]))
+    else:
+        candidates.append(os.path.join(mms_dir, "mms", *parts))
+
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+
+    logger.warning(f"[Importer] Chatty attachment is not where the database says, skipping: {raw}")
+    return None
+
+
+def read_chatty_history(c, tables, chatty_data_dir, mms_dir):
     members = {}
     if "thread_members" in tables and "users" in tables:
         c.execute('''SELECT tm.thread_id, u.username FROM thread_members tm
@@ -63,11 +105,11 @@ def read_chatty_history(c, tables, chatty_data_dir):
                      JOIN files f ON f.id = mf.file_id
                      LEFT JOIN mime_type mt ON mt.id = f.mime_type_id''')
         for row in c.fetchall():
-            path = row["path"]
-            if not path or row["mime"] in ("application/smil", "text/plain"):
+            if row["mime"] in ("application/smil", "text/plain"):
                 continue
-            if not os.path.isabs(path):
-                path = os.path.join(chatty_data_dir, path)
+            path = chatty_attachment_path(row["path"], chatty_data_dir, mms_dir)
+            if not path:
+                continue
             attachments.setdefault(row["message_id"], []).append(path)
 
     protocols = ",".join(str(p) for p in CHATTY_SMS_PROTOCOLS)
@@ -178,6 +220,7 @@ def import_local_chatty(db_manager, db_path=None, mms_dir=None):
     mms_dir = mms_dir if mms_dir is not None else get_chatty_mms_path()
     chatty_data_dir = os.path.dirname(os.path.normpath(mms_dir))
     count = 0
+    unreadable = 0
 
     try:
         conn = sqlite3.connect(db_path)
@@ -189,7 +232,7 @@ def import_local_chatty(db_manager, db_path=None, mms_dir=None):
             tables = {row["name"] for row in c.fetchall()}
 
             if "threads" in tables and "messages" in tables:
-                messages = read_chatty_history(c, tables, chatty_data_dir)
+                messages = read_chatty_history(c, tables, chatty_data_dir, mms_dir)
             else:
                 messages = read_chatty_flat(c, tables, mms_dir)
 
@@ -209,7 +252,16 @@ def import_local_chatty(db_manager, db_path=None, mms_dir=None):
             db_c.execute("SELECT remote_number, body, timestamp, direction FROM messages")
             existing_messages = {(r[0], r[1], r[2], r[3]) for r in db_c.fetchall()}
 
+        considered = len(messages)
         for msg in messages:
+            if not msg["time_str"]:
+                logger.warning("[Importer] Skipping Chatty message: unreadable time")
+                unreadable += 1
+                continue
+
+            if not msg["body"] and not msg["attachments"]:
+                continue
+
             sig = (msg["number"], msg["body"], msg["time_str"], msg["direction"])
             if sig in existing_messages:
                 continue
@@ -218,6 +270,7 @@ def import_local_chatty(db_manager, db_path=None, mms_dir=None):
 
             attachments = copy_attachments(db_manager, msg["attachments"], msg["prefix"])
             if not msg["body"] and not attachments:
+                logger.warning("[Importer] Skipping Chatty message: its picture could not be copied")
                 continue
 
             att_json = json.dumps(attachments) if attachments else "[]"
@@ -235,6 +288,10 @@ def import_local_chatty(db_manager, db_path=None, mms_dir=None):
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', to_insert)
                 db_manager.conn_messages.commit()
             count = len(to_insert)
+
+        if unreadable and unreadable == considered:
+            logger.error("[Importer] No message carried a readable time")
+            return False, _("Import failed.")
 
         return True, _("Imported {count} messages from Chatty.").format(count=count)
     except Exception as e:
@@ -262,6 +319,7 @@ def import_local_calls(db_manager, db_path=None):
         return False, _("Calls database not found.")
 
     count = 0
+    unreadable = 0
     try:
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
@@ -298,6 +356,7 @@ def import_local_calls(db_manager, db_path=None):
             db_c.execute("SELECT number, timestamp, duration, direction FROM history")
             existing_calls = {(r[0], r[1], r[2], r[3]) for r in db_c.fetchall()}
 
+        considered = len(rows)
         for row in rows:
             try:
                 row_dict = dict(row)
@@ -320,7 +379,7 @@ def import_local_calls(db_manager, db_path=None):
                     else:
                         dir_str = "outgoing"
 
-                    time_str = format_timestamp(start_dt) if start_dt else format_timestamp()
+                    time_str = format_timestamp(start_dt) if start_dt else None
                 else:
                     duration = get_value(row_dict, ["duration", "length"], 0)
                     inbound = get_value(row_dict, ["inbound", "direction", "type", "is_incoming"])
@@ -335,6 +394,8 @@ def import_local_calls(db_manager, db_path=None):
                 norm_number = normalize_number(str(target))
                 if not norm_number or not time_str:
                     logger.warning("[Importer] Skipping local call: missing required details")
+                    if not time_str:
+                        unreadable += 1
                     continue
 
                 sig = (norm_number, time_str, duration, dir_str)
@@ -360,6 +421,10 @@ def import_local_calls(db_manager, db_path=None):
                 db_c.executemany("INSERT INTO history (number, name, direction, duration, timestamp) VALUES (?, ?, ?, ?, ?)", to_insert)
                 db_manager.conn_calls.commit()
             count = len(to_insert)
+
+        if unreadable and unreadable == considered:
+            logger.error("[Importer] No call carried a readable time")
+            return False, _("Import failed.")
 
         return True, _("Imported {count} calls.").format(count=count)
     except Exception as e:

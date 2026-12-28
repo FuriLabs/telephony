@@ -8,7 +8,7 @@
 from telephony.shared.utils.thread_utils import run_in_background
 from telephony.shared.constants import (CALL_VOLUME_MIN_PERCENT, CALL_VOLUME_MAX_PERCENT,
                                        CALL_VOLUME_DEFAULT_PERCENT, SETTINGS_SHEET_HEIGHT)
-from gi.repository import Gtk, Adw, GLib
+from gi.repository import Gtk, Adw, GLib, Gio
 from telephony.shared.utils.log_utils import logger
 from gettext import gettext as _
 
@@ -274,8 +274,8 @@ class SettingsWindow(Adw.Bin):
         btn_cc_info = self.info_button(self.show_country_code_info)
         self.entry_country_code.add_suffix(btn_cc_info)
 
-        saved_cc = self.main_window.gsettings_mgr.get_setting(
-            "default_country_code")
+        saved_cc = (self.main_window.gsettings_mgr.get_setting("default_country_code")
+                    or self.main_window.gsettings_mgr.get_setting("detected_country_code"))
         self.entry_country_code.set_text(saved_cc if saved_cc else "")
         self.entry_country_code.set_show_apply_button(True)
         self.entry_country_code.connect("apply", self.on_country_code_apply)
@@ -481,12 +481,40 @@ class SettingsWindow(Adw.Bin):
         self.row_add_ab.add_row(self.entry_new_ab)
         self.grp_contacts.add(self.row_add_ab)
 
+        self.add_online_accounts_row()
+
         self.sources_state = self.eds.get_sources_info()
         self.build_sources_list(rebuild_dropdown=True)
 
         if self._eds_signal_id is None:
             self._eds_signal_id = self.eds.connect(
                 "address-books-changed", self.on_books_changed)
+
+    @staticmethod
+    def online_accounts_panel():
+        try:
+            return Gio.DesktopAppInfo.new("gnome-online-accounts-panel.desktop")
+        except TypeError:
+            return None
+
+    def add_online_accounts_row(self):
+        if not self.online_accounts_panel():
+            return
+
+        self.grp_contacts.add(self.nav_row(
+            _("Open System Settings"),
+            _("Nextcloud and other online address books are added and removed there"),
+            self.open_online_accounts))
+
+    def open_online_accounts(self):
+        panel = self.online_accounts_panel()
+        if not panel:
+            return
+
+        try:
+            panel.launch(None, None)
+        except GLib.Error as e:
+            logger.warning(f"[Settings] Online Accounts panel did not open: {e}")
 
     @staticmethod
     def sources_signature(state):
@@ -902,7 +930,11 @@ class SettingsWindow(Adw.Bin):
         cc = row.get_text().strip().upper()
         row.set_text(cc)
         self.main_window.gsettings_mgr.set_setting("default_country_code", cc)
-        set_custom_region(cc)
+        if cc:
+            set_custom_region(cc)
+            return
+
+        self.main_window.check_country_code()
 
     def on_voicemail_apply(self, row):
         self.main_window.gsettings_mgr.set_setting(
@@ -930,21 +962,17 @@ class SettingsWindow(Adw.Bin):
         self.persist_sources()
 
     def source_row_subtitle(self, item):
-        if item["is_system_default"]:
-            return _("System Default (Always Enabled)")
-        if item.get("name") == "Andromeda Contacts":
-            return _("Synced from Andromeda")
-
         status_labels = {
-            "connected": _("Connected"),
-            "connecting": _("Connecting..."),
-            "disconnected": _("Not connected"),
             "awaiting-credentials": _("Login required"),
             "ssl-failed": _("Connection failed (SSL)"),
         }
         bits = []
         if item.get("account"):
             bits.append(item["account"])
+        if item["is_system_default"]:
+            bits.append(_("System Default (Always Enabled)"))
+        elif item.get("name") == "Andromeda Contacts":
+            bits.append(_("Synced from Andromeda"))
         status_label = status_labels.get(item.get("status"))
         if status_label:
             bits.append(status_label)

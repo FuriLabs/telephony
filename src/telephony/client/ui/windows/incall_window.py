@@ -188,6 +188,12 @@ class InCallWindow(Adw.Window):
             self.audio.update_hardware_state(False)
             return True
 
+        p_data = self.ofono.active_calls.get(self.active_path, {})
+        if p_data.get("state") in ("incoming", "waiting", "disconnected"):
+            self.fader.set_active(False)
+            self.audio.update_hardware_state(False)
+            return True
+
         is_ear = (not self.is_speaker)
         self.audio.update_hardware_state(is_ear)
         should_blank = is_ear and self.audio.is_near
@@ -764,8 +770,10 @@ class InCallWindow(Adw.Window):
 
         is_unknown = self.call_history[self.active_path]["name"] == _("Unknown")
 
+        hidden_number = p_data.get("anonymous") and not any(c.isdigit() for c in str(p_data["number"]))
+
         self.lbl_name.set_text(self.call_history[self.active_path]["name"])
-        self.lbl_number.set_text(p_data["number"])
+        self.lbl_number.set_text(_("Hidden number") if hidden_number else p_data["number"])
 
         has_incoming = any(c[2]["state"] == "incoming" for c in sorted_c)
         if len(calls) > 1 and has_incoming and not self.manual_hangup:
@@ -1019,7 +1027,6 @@ class InCallWindow(Adw.Window):
         self.update_state()
 
     def pick_quick_response(self, anchor, callback, target_path=None):
-        """Invoke callback with a quick response message, showing a picker when several exist. target_path names the call the message goes to when it is not the featured one, so the sheet's caller strip shows the actual recipient instead of whoever is on the line."""
         messages = self.gsettings_mgr.get_reject_call_messages()
         if not messages:
             messages = [_("I can't talk right now.")]

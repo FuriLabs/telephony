@@ -5,63 +5,52 @@
 # Bardia Moshiri <bardia@furilabs.com>
 # Alaraajavamma <aki@urheiluaki.fi>
 
-"""CLI commands for Message."""
-
 import json
 from gi.repository import GLib, Gio
-from telephony.cli.cli_utils import get_proxy
+from telephony.cli.cli_utils import get_proxy, report
+
+TRACKED_SMS_REPLY_TIMEOUT_MS = 30000
 
 
 def cmd_sms(args):
     proxy = get_proxy()
-    res = proxy.call_sync("SendSms", GLib.Variant("(ss)", (args.number, args.text)), Gio.DBusCallFlags.NONE, -1, None)
-    success = res.unpack()[0]
-    if success:
-        print(f"SMS sent to {args.number}.")
+    if args.tracked:
+        res = proxy.call_sync("SendTrackedSms", GLib.Variant("(ss)", (args.number, args.text)),
+                              Gio.DBusCallFlags.NONE, TRACKED_SMS_REPLY_TIMEOUT_MS, None)
+        ok_message = f"SMS queued to {args.number}; the daemon tracks its delivery."
     else:
-        print(f"Failed to send SMS to {args.number}.")
+        res = proxy.call_sync("SendSms", GLib.Variant("(ss)", (args.number, args.text)),
+                              Gio.DBusCallFlags.NONE, -1, None)
+        ok_message = f"SMS sent to {args.number}."
+    report(res.unpack()[0], ok_message, f"Failed to send SMS to {args.number}.")
 
 
 def cmd_mms(args):
     proxy = get_proxy()
     atts = json.dumps(args.attachments) if args.attachments else "[]"
     res = proxy.call_sync("SendMms", GLib.Variant("(sss)", (args.number, args.text, atts)), Gio.DBusCallFlags.NONE, -1, None)
-    success = res.unpack()[0]
-    if success:
-        print(f"MMS sent to {args.number}.")
-    else:
-        print(f"Failed to send MMS to {args.number}.")
+    report(res.unpack()[0], f"MMS sent to {args.number}.", f"Failed to send MMS to {args.number}.")
 
 
 def cmd_schedule_sms(args):
     proxy = get_proxy()
     res = proxy.call_sync("ScheduleSms", GLib.Variant("(sss)", (args.number, args.text, args.scheduled_timestamp)), Gio.DBusCallFlags.NONE, -1, None)
-    success = res.unpack()[0]
-    if success:
-        print(f"SMS scheduled to {args.number} at {args.scheduled_timestamp}.")
-    else:
-        print(f"Failed to schedule SMS to {args.number}.")
+    report(res.unpack()[0], f"SMS scheduled to {args.number} at {args.scheduled_timestamp}.",
+           f"Failed to schedule SMS to {args.number}.")
 
 
 def cmd_schedule_mms(args):
     proxy = get_proxy()
     atts = json.dumps(args.attachments) if args.attachments else "[]"
     res = proxy.call_sync("ScheduleMms", GLib.Variant("(ssss)", (args.number, args.text, atts, args.scheduled_timestamp)), Gio.DBusCallFlags.NONE, -1, None)
-    success = res.unpack()[0]
-    if success:
-        print(f"MMS scheduled to {args.number} at {args.scheduled_timestamp}.")
-    else:
-        print(f"Failed to schedule MMS to {args.number}.")
+    report(res.unpack()[0], f"MMS scheduled to {args.number} at {args.scheduled_timestamp}.",
+           f"Failed to schedule MMS to {args.number}.")
 
 
 def cmd_set_group_name(args):
     proxy = get_proxy()
     res = proxy.call_sync("SetGroupName", GLib.Variant("(ss)", (args.recipients, args.new_name)), Gio.DBusCallFlags.NONE, -1, None)
-    success = res.unpack()[0]
-    if success:
-        print(f"Group name updated to {args.new_name}.")
-    else:
-        print("Failed to update group name.")
+    report(res.unpack()[0], f"Group name updated to {args.new_name}.", "Failed to update group name.")
 
 
 def cmd_conversations(args):
@@ -119,6 +108,8 @@ def setup_parsers(subparsers):
     p_sms = subparsers.add_parser("sms", help="Send an SMS")
     p_sms.add_argument("number", type=str, help="Recipient number")
     p_sms.add_argument("text", type=str, help="Message content")
+    p_sms.add_argument("--tracked", action="store_true",
+                       help="Follow the delivery report and record sent/failed on the message")
     p_sms.set_defaults(func=cmd_sms)
 
     p_mms = subparsers.add_parser("mms", help="Send an MMS")

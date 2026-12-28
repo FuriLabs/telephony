@@ -11,9 +11,6 @@ from telephony.shared.utils.ofono_utils import get_first_non_hfp_modem, is_hfp_m
 
 
 class OfonoService(GObject.Object):
-    """
-    Monitors the status of the ofono service and modem availability.
-    """
     __gsignals__ = {
         "status-changed": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "modem-ready": (GObject.SignalFlags.RUN_FIRST, None, (str,)),

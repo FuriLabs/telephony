@@ -15,7 +15,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw, Gio, GLib, Gdk
 from telephony.shared.utils.log_utils import logger
 
-from telephony.shared.utils.phone_utils import normalize_number
+from telephony.shared.utils.phone_utils import is_ussd_code, normalize_number
 from telephony.shared.utils.system_utils import get_phosh_emergency_calls
 from telephony.shared.utils import region_utils as utils
 from telephony.client.ui.views.history_view import HistoryView
@@ -284,22 +284,22 @@ class MainWindow(Adw.Window):
         self.app.daemon_client.get_own_number(checked)
 
     def check_country_code(self):
-        cc = self.gsettings_mgr.get_setting("default_country_code")
-        if cc:
-            utils.set_custom_region(cc)
+        chosen = self.gsettings_mgr.get_setting("default_country_code")
+        if chosen:
+            utils.set_custom_region(chosen)
             return
 
         def detected(region):
             if region:
-                self.gsettings_mgr.set_setting("default_country_code", region)
+                self.gsettings_mgr.set_setting("detected_country_code", region)
                 utils.set_custom_region(region)
-            else:
+            elif not self.gsettings_mgr.get_setting("detected_country_code"):
                 self.show_setup_hint(_("Please set Default Country Code in Settings"))
 
         self.app.daemon_client.detect_region(detected)
 
     def on_modem_interface_appeared(self, _ofono, interface):
-        if interface != "org.ofono.NetworkRegistration":
+        if interface not in ("org.ofono.SimManager", "org.ofono.NetworkRegistration"):
             return
         if self.gsettings_mgr.get_setting("default_country_code"):
             return
@@ -935,6 +935,10 @@ class MainWindow(Adw.Window):
 
     def start_call(self, number, hide_id=False):
         self.set_focus(None)
+
+        if is_ussd_code(number):
+            self.handle_ussd(str(number).strip())
+            return
 
         if self.ofono and not self.ofono.is_dialing_available():
             description = self.ofono.dial_description

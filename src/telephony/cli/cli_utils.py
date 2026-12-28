@@ -38,3 +38,12 @@ Or, to have it start with your session:
         raise SystemExit(1)
 
     return proxy
+
+
+def report(success, ok_message, fail_message):
+    if success:
+        print(ok_message)
+        return
+
+    print(fail_message, file=sys.stderr)
+    raise SystemExit(1)

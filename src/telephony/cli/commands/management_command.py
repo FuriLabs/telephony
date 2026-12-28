@@ -5,11 +5,9 @@
 # Bardia Moshiri <bardia@furilabs.com>
 # Alaraajavamma <aki@urheiluaki.fi>
 
-"""CLI commands for Management."""
-
 from gettext import gettext as _
 from gi.repository import GLib, Gio
-from telephony.cli.cli_utils import get_proxy
+from telephony.cli.cli_utils import get_proxy, report
 from telephony.shared.utils.translation_utils import install_i18n
 
 NOTIFICATIONS_BUS = "org.freedesktop.Notifications"
@@ -50,11 +48,15 @@ def cmd_clear_everything(args):
 def cmd_delete_addressbook(args):
     proxy = get_proxy()
     res = proxy.call_sync("DeleteAddressBook", GLib.Variant("(s)", (args.source_uid,)), Gio.DBusCallFlags.NONE, -1, None)
-    success = res.unpack()[0]
-    if success:
-        print(f"Address book {args.source_uid} deleted.")
-    else:
-        print(f"Failed to delete address book {args.source_uid}.")
+    report(res.unpack()[0], f"Address book {args.source_uid} deleted.",
+           f"Failed to delete address book {args.source_uid}.")
+
+
+def cmd_import_telephony(args):
+    proxy = get_proxy()
+    res = proxy.call_sync("ImportTelephony", GLib.Variant("(s)", (args.file_path,)), Gio.DBusCallFlags.NONE, -1, None)
+    success, msg = res.unpack()
+    print(f"Success: {success}, Message: {msg}")
 
 
 def cmd_import_chatty(args):
@@ -87,7 +89,7 @@ def cmd_import_android_calls(args):
 
 def cmd_import_ios_sms(args):
     proxy = get_proxy()
-    res = proxy.call_sync("ImportIosSms", GLib.Variant("(sss)", (args.file_path, "", "")), Gio.DBusCallFlags.NONE, -1, None)
+    res = proxy.call_sync("ImportIosSms", GLib.Variant("(sss)", (args.file_path, args.manifest, args.backup_dir)), Gio.DBusCallFlags.NONE, -1, None)
     success, msg = res.unpack()
     print(f"Success: {success}, Message: {msg}")
 
@@ -138,6 +140,10 @@ def setup_parsers(subparsers):
     p_da.add_argument("source_uid", type=str, help="Address book UID to delete")
     p_da.set_defaults(func=cmd_delete_addressbook)
 
+    p_it = subparsers.add_parser("import-telephony", help="Import a Telephony export")
+    p_it.add_argument("file_path", type=str, help="Path to the exported zip or database")
+    p_it.set_defaults(func=cmd_import_telephony)
+
     p_ic = subparsers.add_parser("import-chatty", help="Import Chatty database")
     p_ic.add_argument("db_path", type=str, help="Path to chatty.db")
     p_ic.add_argument("mms_path", type=str, help="Path to mms attachments dir")
@@ -157,6 +163,8 @@ def setup_parsers(subparsers):
 
     p_iis = subparsers.add_parser("import-ios-sms", help="Import iOS SMS DB")
     p_iis.add_argument("file_path", type=str, help="Path to sqlite DB")
+    p_iis.add_argument("--manifest", type=str, default="", help="Path to Manifest.db, needed for attachments")
+    p_iis.add_argument("--backup-dir", type=str, default="", help="Path to the backup directory holding the attachment files")
     p_iis.set_defaults(func=cmd_import_ios_sms)
 
     p_iic = subparsers.add_parser("import-ios-calls", help="Import iOS Calls DB")

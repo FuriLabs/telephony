@@ -18,9 +18,6 @@ from gi.repository import Lfb
 
 
 class NotificationManager(GObject.Object):
-    """
-    Manages sending generic desktop notifications.
-    """
     __gsignals__ = {
         "action-invoked": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "notification-closed": (GObject.SignalFlags.RUN_FIRST, None, (str, int)),

@@ -12,9 +12,6 @@ from telephony.shared.utils.log_utils import logger
 
 
 class NotificationService(GObject.Object):
-    """
-    Monitors DBus signals for notification actions and closures.
-    """
     __gsignals__ = {
         "action-invoked": (GObject.SignalFlags.RUN_FIRST, None, (int, str)),
         "notification-closed": (GObject.SignalFlags.RUN_FIRST, None, (int, int))

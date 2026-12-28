@@ -34,7 +34,7 @@ BAD_CODE_TOAST_INTERVAL_SECONDS = 3
 
 
 class QrScanDialog(MediaCaptureWindow):
-    """Camera viewfinder that hands a scanned contact vCard to a callback. zbar reports every readable code on the bus, so there is no shutter: the first payload that looks like a vCard closes the dialog and is handed to on_contact; anything else toasts and scanning continues."""
+    """zbar reports every readable code on the bus, so there is no shutter: the first payload that looks like a vCard wins."""
 
     def __init__(self, parent_window, on_contact):
         super().__init__(title=_("Scan contact"))

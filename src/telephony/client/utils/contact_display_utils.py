@@ -5,13 +5,6 @@
 # Bardia Moshiri <bardia@furilabs.com>
 # Alaraajavamma <aki@urheiluaki.fi>
 
-"""Display-name resolution over the contact lookup map.
-
-The messages and history lists resolved names against the same map
-with two diverging inline copies; one resolver keeps their fallbacks
-identical.
-"""
-
 from telephony.shared.utils.log_utils import logger
 from telephony.shared.utils.phone_utils import normalize_number
 

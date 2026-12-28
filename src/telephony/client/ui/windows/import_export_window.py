@@ -11,13 +11,15 @@ import tempfile
 import shutil
 from gi.repository import Gtk, Adw, GLib
 from telephony.client.ui.widgets.common_widget import (present_sheet, on_sheet_closed,
-                                                      sheet_navigation)
+                                                      sheet_navigation, book_subtitle)
 from telephony.shared.utils.log_utils import logger
 from gettext import gettext as _
 from telephony.shared.utils.thread_utils import run_in_background
 from telephony.client.ui.windows.import_wizard_window import ImportWizardWindow
 from telephony.client.utils.exporter_android_utils import export_android_sms, export_android_calls
-from telephony.client.utils.exporter_local_utils import (export_linux_chatty, export_linux_calls, export_linux_telephony)
+from telephony.client.utils.exporter_local_utils import (in_data_dir, export_linux_chatty,
+                                                        export_linux_calls, export_linux_telephony,
+                                                        relax_permissions)
 from telephony.client.utils.ios_extractor_utils import IOSBackupExtractor
 
 
@@ -48,7 +50,7 @@ class ImportExportDialog:
         page_content = Adw.PreferencesPage()
         group = Adw.PreferencesGroup()
         if description:
-            group.set_description(description)
+            group.set_description(GLib.markup_escape_text(description))
         for label, callback, subtitle in entries:
             row = Adw.ActionRow(title=label, activatable=True)
             if subtitle:
@@ -84,6 +86,7 @@ class ImportExportDialog:
         if self.mode_calls:
             rows.append((_("Import From local Calls"), self.ask_import_local_calls, None))
         if self.mode_calls or self.mode_messages:
+            rows.append((_("Import From Telephony"), self.ask_import_telephony, None))
             rows.append((_("Import From Android"), self.ask_import_android, None))
             rows.append((_("Import From iOS"), self.ask_import_ios, None))
             if self.mode_calls and self.mode_messages:
@@ -104,7 +107,18 @@ class ImportExportDialog:
 
         def on_resp(d, r):
             if r == Gtk.ResponseType.ACCEPT:
-                path = d.get_file().get_path()
+                f = d.get_file()
+                path = f.get_path() if f else None
+                if not path:
+                    self.app_window.notify_error(_("Export failed."))
+                    GLib.idle_add(lambda: d.destroy() or False)
+                    return
+
+                if in_data_dir(path, self.db.get_data_dir()):
+                    self.app_window.notify_error(
+                        _("That folder holds the live databases. Choose another place for the export."))
+                    GLib.idle_add(lambda: d.destroy() or False)
+                    return
 
                 def task():
                     entries = self.db.get_blocked_numbers()
@@ -172,6 +186,38 @@ class ImportExportDialog:
 
         self.app_window.daemon.import_sim_contacts(source_uid, done)
 
+    def ask_import_telephony(self):
+        rows = []
+        if self.mode_messages:
+            rows.append((_("Select SMS/MMS file"),
+                         lambda: self.choose_telephony_file(_("Messages (SMS/MMS)"), ("*.zip", "*.db")), None))
+        if self.mode_calls:
+            rows.append((_("Select Call history file"),
+                         lambda: self.choose_telephony_file(_("Call History"), ("*.db",)), None))
+        where = _("On the other phone open Telephony, then Settings, then Import and"
+                  " Export, then the row beginning with Export, then Telephony. Copy the"
+                  " file it saves onto this phone and pick it below.")
+        self.show_choices(_("Import From Telephony"), rows, description=where)
+
+    def choose_telephony_file(self, filter_name, patterns):
+        dialog = Gtk.FileChooserNative(title=_("Select File"), transient_for=self.app_window,
+                                       action=Gtk.FileChooserAction.OPEN)
+        filter_ext = Gtk.FileFilter()
+        filter_ext.set_name(filter_name)
+        for pattern in patterns:
+            filter_ext.add_pattern(pattern)
+        dialog.add_filter(filter_ext)
+
+        def on_resp(d, r):
+            if r == Gtk.ResponseType.ACCEPT:
+                path = d.get_file().get_path()
+                self.app_window.notify_loading(_("Importing..."))
+                self.app_window.daemon.import_telephony(path, self.on_import_done)
+            GLib.idle_add(lambda: d.destroy() or False)
+
+        dialog.connect("response", on_resp)
+        dialog.show()
+
     def ask_import_chatty(self):
         def on_wizard_done(db_path, mms_path):
             if db_path is False:
@@ -198,7 +244,19 @@ class ImportExportDialog:
             rows.append((_("Select SMS/MMS file"), lambda: self.open_file_chooser("android_sms"), None))
         if self.mode_calls:
             rows.append((_("Select Call history file"), lambda: self.open_file_chooser("android_calls"), None))
-        self.show_choices(_("Import From Android"), rows)
+        if self.mode_calls and not self.mode_messages:
+            where = _("On the Android phone, install SMS Backup & Restore by SyncTech and"
+                      " let it save a backup. Copy the call history XML onto this phone,"
+                      " then pick it below.")
+        elif self.mode_messages and not self.mode_calls:
+            where = _("On the Android phone, install SMS Backup & Restore by SyncTech and"
+                      " let it save a backup. Copy the messages XML onto this phone, then"
+                      " pick it below.")
+        else:
+            where = _("On the Android phone, install SMS Backup & Restore by SyncTech and let"
+                      " it save a backup. It saves one XML file for messages and another one"
+                      " for call history. Copy the one you need onto this phone, then pick it below.")
+        self.show_choices(_("Import From Android"), rows, description=where)
 
     def ask_import_ios(self):
         rows = [(_("Direct USB Import (Recommended)"), self.start_ios_usb_import, None)]
@@ -206,7 +264,17 @@ class ImportExportDialog:
             rows.append((_("Select SMS/MMS file"), lambda: self.open_file_chooser("ios_sms"), None))
         if self.mode_calls:
             rows.append((_("Select Call history file"), lambda: self.open_file_chooser("ios_calls"), None))
-        self.show_choices(_("Import From iOS"), rows)
+        if self.mode_calls and not self.mode_messages:
+            where = _("Direct USB Import is easiest: connect the iPhone and unlock it."
+                      " Picking a file instead needs the call history taken out of an"
+                      " unencrypted Finder or iTunes backup, where the files have"
+                      " scrambled names.")
+        else:
+            where = _("Direct USB Import brings the pictures too; picking a file brings text"
+                      " only. Inside a Finder or iTunes backup the files have scrambled"
+                      " names, so pull them out with a backup extractor first, and do not"
+                      " encrypt the backup.")
+        self.show_choices(_("Import From iOS"), rows, description=where)
 
     def start_ios_usb_import(self):
         run_in_background(IOSBackupExtractor.check_connection, on_complete=self.on_ios_connection_checked)
@@ -233,19 +301,25 @@ class ImportExportDialog:
 
                 sms_path, calls_path, manifest_path = IOSBackupExtractor.find_databases(tmp_dir)
 
+                messages_ok = False
+                calls_ok = False
                 messages_msg = _("No SMS database found in backup.")
                 calls_msg = _("No Call History database found in backup.")
 
                 if sms_path and os.path.exists(sms_path):
                     GLib.idle_add(lambda: self.app_window.notify_loading(_("Importing iPhone SMS...")))
-                    _ok, messages_msg = self.app_window.daemon.import_ios_sms(sms_path, manifest_path, tmp_dir)
+                    messages_ok, messages_msg = self.app_window.daemon.import_ios_sms(sms_path, manifest_path, tmp_dir)
 
                 if calls_path and os.path.exists(calls_path):
                     GLib.idle_add(lambda: self.app_window.notify_loading(_("Importing iPhone Calls...")))
-                    _ok, calls_msg = self.app_window.daemon.import_ios_calls(calls_path)
+                    calls_ok, calls_msg = self.app_window.daemon.import_ios_calls(calls_path)
 
                 GLib.idle_add(self.app_window.hide_loading)
-                GLib.idle_add(lambda msg=f"{messages_msg}\n{calls_msg}": self.app_window.notify_success(msg))
+                told = f"{messages_msg}\n{calls_msg}"
+                if messages_ok or calls_ok:
+                    GLib.idle_add(lambda msg=told: self.app_window.notify_success(msg))
+                else:
+                    GLib.idle_add(lambda msg=told: self.app_window.notify_error(msg))
 
             except Exception as e:
                 logger.error(f"[IOS Import] Exception: {e}")
@@ -327,7 +401,14 @@ class ImportExportDialog:
         if len(rows) == 1:
             rows[0][1]()
             return
-        self.show_choices(_("Export to {fmt}").format(fmt=dest_format), rows, description=description)
+        names = {
+            "linux_chatty_calls": _("Linux - Chatty/Calls"),
+            "linux_telephony": _("Linux - Telephony"),
+            "android": _("Android"),
+            "ios": _("iOS"),
+        }
+        self.show_choices(_("Export to {fmt}").format(fmt=names.get(dest_format, dest_format)),
+                          rows, description=description)
 
     def open_export_file_chooser(self, dest_format, export_type):
         dialog = Gtk.FileChooserNative(title=_("Export File"), transient_for=self.app_window, action=Gtk.FileChooserAction.SAVE)
@@ -336,7 +417,7 @@ class ImportExportDialog:
         if dest_format == "android":
             default_name += ".xml"
         elif dest_format == "linux_telephony":
-            default_name += ".db"
+            default_name += ".zip" if export_type == "sms" else ".db"
         elif dest_format == "linux_chatty_calls":
             default_name += ".db"
         elif dest_format == "ios":
@@ -349,13 +430,22 @@ class ImportExportDialog:
         def on_resp(d, r):
             if r == Gtk.ResponseType.ACCEPT:
                 f = d.get_file()
-                self.run_export_task(dest_format, export_type, f.get_path())
+                self.run_export_task(dest_format, export_type, f.get_path() if f else None)
             GLib.idle_add(lambda: d.destroy() or False)
 
         dialog.connect("response", on_resp)
         dialog.show()
 
     def run_export_task(self, dest_format, export_type, file_path):
+        if not file_path:
+            self.app_window.notify_error(_("Export failed."))
+            return
+
+        if in_data_dir(file_path, self.db.get_data_dir()):
+            self.app_window.notify_error(
+                _("That folder holds the live databases. Choose another place for the export."))
+            return
+
         self.app_window.notify_loading(_("Exporting..."))
 
         def task():
@@ -426,7 +516,7 @@ class ImportExportDialog:
 
         self.show_choices(_("Select Address Book"), [
             (source["name"], (lambda uid=source["uid"]: on_chosen(uid)),
-             _("Default") if source.get("is_system_default") else None)
+             book_subtitle(source, _("Default") if source.get("is_system_default") else ""))
             for source in enabled_sources
         ], description=_("Where do you want to import contacts?"))
 
@@ -483,10 +573,19 @@ class ImportExportDialog:
     def on_export_file_response(self, dialog, response, source_uid):
         if response == Gtk.ResponseType.ACCEPT:
             f = dialog.get_file()
-            run_in_background(self.export_all_task, f.get_path(), source_uid)
+            run_in_background(self.export_all_task, f.get_path() if f else None, source_uid)
         GLib.idle_add(lambda: dialog.destroy() or False)
 
     def export_all_task(self, path, source_uid=None):
+        if not path:
+            GLib.idle_add(lambda: self.app_window.notify_error(_("Export failed.")))
+            return
+
+        if in_data_dir(path, self.db.get_data_dir()):
+            GLib.idle_add(lambda: self.app_window.notify_error(
+                _("That folder holds the live databases. Choose another place for the export.")))
+            return
+
         try:
             vcards = self.app_window.db.get_all_vcards(source_uid)
 
@@ -496,12 +595,19 @@ class ImportExportDialog:
 
             full_content = "".join(v + "\n" for v in vcards)
 
-            temp_path = path + ".tmp"
-            with open(temp_path, "w", encoding="utf-8") as f:
-                f.write(full_content)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp_path, path)
+            handle, temp_path = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)),
+                                                 prefix=".telephony-export-")
+            os.close(handle)
+            try:
+                relax_permissions(temp_path)
+                with open(temp_path, "w", encoding="utf-8") as f:
+                    f.write(full_content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(temp_path, path)
+            finally:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
 
             GLib.idle_add(lambda: self.app_window.notify_success(_("Exported {count} contacts").format(count=len(vcards))))
         except Exception as e:

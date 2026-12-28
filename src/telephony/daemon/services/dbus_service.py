@@ -173,6 +173,11 @@ DAEMON_INTERFACE_XML = """
     </method>
 
     <!-- Import operations -->
+    <method name="ImportTelephony">
+      <arg type="s" name="file_path" direction="in"/>
+      <arg type="b" name="success" direction="out"/>
+      <arg type="s" name="message" direction="out"/>
+    </method>
     <method name="ImportChatty">
       <arg type="s" name="db_path" direction="in"/>
       <arg type="s" name="mms_path" direction="in"/>
@@ -864,6 +869,7 @@ class TelephonyDaemonDBus:
             "ClearEverything": self.handle_cleareverything,
             "DeleteAddressBook": self.handle_deleteaddressbook,
             "CreateAddressBook": self.handle_createaddressbook,
+            "ImportTelephony": self.handle_importtelephony,
             "ImportChatty": self.handle_importchatty,
             "ImportLocalCalls": self.handle_importlocalcalls,
             "ImportAndroidSms": self.handle_importandroidsms,
@@ -1372,6 +1378,9 @@ class TelephonyDaemonDBus:
     def run_import(self, invocation, task):
         def done(result):
             success, msg = result
+            if success and self.db:
+                GLib.idle_add(self.db.emit, "messages-updated", "", "import")
+                GLib.idle_add(self.db.emit, "history-updated")
             invocation.return_value(GLib.Variant("(bs)", (success, msg)))
 
         def failed(error):
@@ -1382,6 +1391,11 @@ class TelephonyDaemonDBus:
             invocation.return_value(GLib.Variant("(bs)", (False, "")))
             return
         run_in_background(task, on_complete=done, on_error=failed)
+
+    def handle_importtelephony(self, parameters, invocation):
+        from telephony.daemon.utils.importer_telephony_utils import import_telephony_export
+        file_path = parameters.unpack()[0]
+        self.run_import(invocation, lambda: import_telephony_export(self.db, file_path))
 
     def handle_importchatty(self, parameters, invocation):
         from telephony.daemon.utils.importer_local_utils import import_local_chatty
@@ -1435,7 +1449,8 @@ class TelephonyDaemonDBus:
     def handle_getmessages(self, parameters, invocation):
         number, limit = parameters.unpack()
         rows = self.db.get_chat_messages(number, limit=limit) if self.db else []
-        data = [{"id": r[0], "direction": r[1], "body": r[2], "status": r[4], "timestamp": r[3]} for r in rows]
+        data = [{"id": r[0], "direction": r[1], "body": r[2], "status": r[4], "timestamp": r[3],
+                 "subject": r[5], "attachments": r[6], "sender": r[7]} for r in rows]
         invocation.return_value(GLib.Variant("(s)", (json.dumps(data, cls=DateTimeEncoder),)))
 
     def handle_getcontacts(self, parameters, invocation):
@@ -1460,12 +1475,11 @@ class TelephonyDaemonDBus:
         except Exception as e:
             logger.warning(f"Failed to parse attachments: {e}")
 
+        numbers = [n.strip() for n in number.split(",") if n.strip()]
         success = False
-        if self.app and self.app.mms:
-            numbers = [n.strip() for n in number.split(",") if n.strip()]
+        if numbers and self.app and self.app.mms:
             row_id = self.db.add_message(number, "outgoing", text, status="sending", attachments=attachments, sender="Me")
-            self.app.mms.send_mms_tracked(numbers, text, attachments, row_id)
-            success = True
+            success = self.app.mms.send_mms_tracked(numbers, text, attachments, row_id)
         invocation.return_value(GLib.Variant("(b)", (success,)))
 
     def handle_getsetting(self, parameters, invocation):
