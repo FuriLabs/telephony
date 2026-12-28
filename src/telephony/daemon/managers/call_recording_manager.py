@@ -199,6 +199,10 @@ class CallRecordingManager(GObject.Object):
         run_in_background(self.audio.request_call_transport, False,
                           on_complete=done, on_error=failed)
 
+    def present_calls(self):
+        return {path for path, data in self.ofono.active_calls.items()
+                if not data.get("disconnect_reason")}
+
     def engaged_calls(self):
         return {path: data for path, data in self.ofono.active_calls.items()
                 if data.get("state") in ENGAGED_STATES and not data.get("disconnect_reason")}
@@ -211,7 +215,7 @@ class CallRecordingManager(GObject.Object):
         if engaged:
             # PulseAudio may not have been ready when the daemon started.
             self.probe()
-        self.suppressed_calls &= set(engaged)
+        self.suppressed_calls &= self.present_calls()
         if not engaged:
             self.start_pending = False
         if self.active:
@@ -235,7 +239,9 @@ class CallRecordingManager(GObject.Object):
             self.recorded_calls |= {path for path in current if engaged[path].get("multiparty")}
 
     def stop_by_user(self):
-        self.suppressed_calls |= self.recorded_calls
+        # With nothing to stop, this keeps "always record" off the calls that are here,
+        # so a client can rule out a recording before it answers.
+        self.suppressed_calls |= self.recorded_calls if self.active else self.present_calls()
         self.start_pending = False
         self.stop()
 
