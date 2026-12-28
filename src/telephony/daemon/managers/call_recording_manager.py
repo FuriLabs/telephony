@@ -15,17 +15,20 @@ from gi.repository import GLib, GObject
 from telephony.shared.utils.log_utils import logger
 from telephony.shared.utils.thread_utils import run_in_background
 
-# The far end leaves the modem on PCM_2_CAP. Routing it into UL6 exposes it on
-# Capture_6, independently of the PulseAudio mic source used for the near end.
-FAR_ROUTES = ("UL6_CH1 PCM_2_CAP_CH1", "UL6_CH2 PCM_2_CAP_CH1")
-FAR_DEVICE = "hw:0,15"
-MIC_SOURCE = "audio-manager-input"
+# PulseAudio only exposes these while the call uses the hostful transport. The uplink
+# monitor is what the other side is sent, whichever microphone the call uses.
+FAR_SOURCE = "audio-manager-call-downlink"
+NEAR_SOURCE = "audio-manager-call-uplink.monitor"
 SAMPLE_RATE = 48000
 MIC_GAIN = 4
 MERGE_CHUNK_FRAMES = 48000
-MIXER_TIMEOUT_SECONDS = 2
+WAV_HEADER_BYTES = 44
 STOP_TIMEOUT_SECONDS = 5
-MONITOR_INTERVAL_SECONDS = 2
+MONITOR_INTERVAL_MS = 500
+# A route change recreates the call endpoints and ends the capture, which then
+# continues in a new part. Parts that keep ending early mean it can't continue.
+MAX_SHORT_PARTS = 5
+SHORT_PART_SECONDS = 3
 ENGAGED_STATES = ("dialing", "alerting", "active", "held")
 CURRENT_STATES = ("dialing", "alerting", "active")
 
@@ -37,90 +40,105 @@ ORPHAN_GUARD = ["setpriv", "--pdeathsig", "INT", "sh", "-c",
 FORMAT_STEREO = "stereo"
 FORMAT_MONO = "mono"
 FORMAT_SEPARATE = "separate"
-
-
-def set_far_routes(state):
-    ok = True
-    for name in FAR_ROUTES:
-        try:
-            result = subprocess.run(["amixer", "-c0", "-q", "cset", f"name={name}", state],
-                                    capture_output=True, text=True,
-                                    timeout=MIXER_TIMEOUT_SECONDS)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            logger.error(f"[CallRecording] Mixer {name} {state}: {e}")
-            ok = False
-            continue
-        if result.returncode != 0:
-            logger.error(f"[CallRecording] Mixer {name} {state}: {result.stderr.strip()}")
-            ok = False
-    return ok
+OUTPUT_SUFFIXES = (".wav", "_caller.wav", "_me.wav")
 
 
 def clamp(sample):
     return max(-32768, min(32767, sample))
 
 
-def merge_recordings(far_path, mic_path, out_path, output_format, mic_gain=MIC_GAIN):
-    """Combine both sides: mono mixes them, stereo puts the far end left and the near end right."""
+def has_audio(path):
+    try:
+        return os.path.getsize(path) > WAV_HEADER_BYTES
+    except OSError:
+        return False
+
+
+def read_blocks(part):
+    """Yield both sides of a part, with the shorter side padded so they stay aligned."""
+    sides = [wave.open(path) if has_audio(path) else None for path in part]
+    try:
+        while True:
+            blocks = [array.array("h", side.readframes(MERGE_CHUNK_FRAMES) if side else b"")
+                      for side in sides]
+            frames = max(len(block) for block in blocks)
+            if not frames:
+                return
+            for block in blocks:
+                block.frombytes(bytes(2 * (frames - len(block))))
+            yield blocks
+    finally:
+        for side in sides:
+            if side:
+                side.close()
+
+
+def open_output(path, channels):
+    out = wave.open(path, "wb")
+    os.chmod(path, 0o600)
+    out.setnchannels(channels)
+    out.setsampwidth(2)
+    out.setframerate(SAMPLE_RATE)
+    return out
+
+
+def merge_recordings(parts, stem, output_format, mic_gain=MIC_GAIN):
+    """Join the parts: mono mixes both sides, stereo puts the far end left and the near end right."""
+    if output_format == FORMAT_SEPARATE:
+        with open_output(f"{stem}_caller.wav", 1) as far_out, \
+                open_output(f"{stem}_me.wav", 1) as near_out:
+            for part in parts:
+                for far, near in read_blocks(part):
+                    far_out.writeframes(far.tobytes())
+                    near_out.writeframes(near.tobytes())
+        return
+
     stereo = output_format == FORMAT_STEREO
-    with wave.open(far_path) as far, wave.open(mic_path) as mic:
-        far_channels = far.getnchannels()
-        if far.getframerate() != mic.getframerate():
-            raise ValueError("Sample rates differ")
-        with wave.open(out_path, "wb") as out:
-            out.setnchannels(2 if stereo else 1)
-            out.setsampwidth(2)
-            out.setframerate(far.getframerate())
-            while True:
-                far_data = far.readframes(MERGE_CHUNK_FRAMES)
-                mic_data = mic.readframes(MERGE_CHUNK_FRAMES)
-                if not far_data and not mic_data:
-                    break
-                left = array.array("h", far_data)[::far_channels]
-                right = array.array("h", mic_data)
-                frames = max(len(left), len(right))
+    with open_output(f"{stem}.wav", 2 if stereo else 1) as out:
+        for part in parts:
+            for far, near in read_blocks(part):
                 if stereo:
-                    block = array.array("h", bytes(frames * 4))
-                    for i, sample in enumerate(left):
-                        block[2 * i] = sample
-                    for i, sample in enumerate(right):
-                        block[2 * i + 1] = clamp(sample * mic_gain)
+                    block = array.array("h", bytes(4 * len(far)))
+                    block[::2] = far
+                    block[1::2] = array.array("h", [clamp(n * mic_gain) for n in near])
                 else:
-                    mixed = [0] * frames
-                    for i, sample in enumerate(left):
-                        mixed[i] = sample
-                    for i, sample in enumerate(right):
-                        mixed[i] += sample * mic_gain
-                    block = array.array("h", [clamp(sample) for sample in mixed])
+                    block = array.array("h", [clamp(f + n * mic_gain)
+                                              for f, n in zip(far, near)])
                 out.writeframes(block.tobytes())
 
 
-def release_capture(procs):
-    """Runs off the main thread, so the capture device and routes are free when it returns."""
+def stop_capture(procs):
+    for proc in procs:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
     for proc in procs:
         try:
             proc.wait(timeout=STOP_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-    set_far_routes("off")
 
 
-def finish_recording(far_path, mic_path, out_path, output_format):
-    """Runs off the main thread. The separate files are only removed after a good merge."""
-    if output_format == FORMAT_SEPARATE:
-        return
+def finish_recording(parts, stem, output_format):
+    """Runs off the main thread. The parts are only removed after a good merge."""
+    recorded = [part for part in parts if any(has_audio(path) for path in part)]
     try:
-        merge_recordings(far_path, mic_path, out_path, output_format)
+        if recorded:
+            merge_recordings(recorded, stem, output_format)
     except (OSError, EOFError, ValueError, wave.Error) as e:
-        logger.error(f"[CallRecording] Merge failed, keeping separate files: {e}")
-        try:
-            os.unlink(out_path)
-        except OSError:
-            pass
+        logger.error(f"[CallRecording] Merge failed, keeping the parts: {e}")
+        for suffix in OUTPUT_SUFFIXES:
+            try:
+                os.unlink(stem + suffix)
+            except OSError:
+                pass
         return
-    os.unlink(far_path)
-    os.unlink(mic_path)
+    for part in parts:
+        for path in part:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
 
 
 class CallRecordingManager(GObject.Object):
@@ -129,45 +147,57 @@ class CallRecordingManager(GObject.Object):
         "state-changed": (GObject.SignalFlags.RUN_FIRST, None, (bool,)),
     }
 
-    def __init__(self, ofono, gsettings_mgr):
+    def __init__(self, ofono, call_audio, gsettings_mgr):
         super().__init__()
         self.ofono = ofono
+        self.call_audio = call_audio
+        self.audio = call_audio.audio
         self.gsettings_mgr = gsettings_mgr
+        self.available = False
+        self.probing = False
+        # From the start request until stop, including the wait for the transport.
+        self.active = False
         self.procs = []
-        self.far_path = None
-        self.mic_path = None
-        self.merged_path = None
+        self.parts = []
+        self.stem = None
+        self.part_started = 0.0
+        self.short_parts = 0
         self.monitor_id = 0
-        self.capture_busy = False
+        # A transport change is running, or the previous recording is being released.
+        self.transport_busy = False
         self.start_pending = False
         # Calls in the current recording. A recording never spans unrelated calls.
         self.recorded_calls = set()
         # Calls where recording was stopped, which "always record" must not restart.
         self.suppressed_calls = set()
-        self.available = self.detect_available()
-        if self.available:
-            # Clears routes left on if the daemon previously died while recording.
-            set_far_routes("off")
         self.ofono.connect("call-added", self.on_calls_changed)
         self.ofono.connect("call-changed", self.on_calls_changed)
         self.ofono.connect("call-removed", self.on_calls_changed)
+        self.call_audio.connect("audio-state-applied", lambda _m: self.sync_mic_mute())
+        self.probe()
 
-    @property
-    def active(self):
-        return bool(self.procs)
+    def probe(self):
+        """Ask the PulseAudio module for its default transport.
 
-    def detect_available(self):
-        try:
-            with open("/proc/asound/pcm") as pcm:
-                if "Hostless_Speech" not in pcm.read():
-                    return False
-            return all(subprocess.run(["amixer", "-c0", "cget", f"name={name}"],
-                                      capture_output=True,
-                                      timeout=MIXER_TIMEOUT_SECONDS).returncode == 0
-                       for name in FAR_ROUTES)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            logger.info(f"[CallRecording] Not available: {e}")
-            return False
+        Only a module that can switch transports accepts this, and it also ends a
+        hostful request left over from a daemon that died while recording.
+        """
+        if self.available or self.probing:
+            return
+        self.probing = True
+
+        def done(supported):
+            self.probing = False
+            self.available = supported
+            if supported:
+                logger.info("[CallRecording] Available through audio-manager")
+                self.on_calls_changed()
+
+        def failed(_error):
+            self.probing = False
+
+        run_in_background(self.audio.request_call_transport, False,
+                          on_complete=done, on_error=failed)
 
     def engaged_calls(self):
         return {path: data for path, data in self.ofono.active_calls.items()
@@ -178,6 +208,9 @@ class CallRecordingManager(GObject.Object):
 
     def on_calls_changed(self, *_args):
         engaged = self.engaged_calls()
+        if engaged:
+            # PulseAudio may not have been ready when the daemon started.
+            self.probe()
         self.suppressed_calls &= set(engaged)
         if not engaged:
             self.start_pending = False
@@ -213,20 +246,15 @@ class CallRecordingManager(GObject.Object):
         os.makedirs(directory, mode=0o700, exist_ok=True)
         return directory
 
-    def choose_paths(self, directory, number):
+    def choose_stem(self, directory, number):
         base = os.path.join(directory, f"{time.strftime('%Y-%m-%d_%H-%M-%S')}_{number}")
         stem = base
         attempt = 1
         while any(os.path.exists(stem + suffix)
-                  for suffix in ("_caller.wav", "_me.wav", ".wav")):
+                  for suffix in OUTPUT_SUFFIXES + ("_caller.part1.wav", "_me.part1.wav")):
             attempt += 1
             stem = f"{base}_{attempt}"
-        self.far_path = f"{stem}_caller.wav"
-        self.mic_path = f"{stem}_me.wav"
-        self.merged_path = f"{stem}.wav"
-
-    def spawn(self, command):
-        self.procs.append(subprocess.Popen(ORPHAN_GUARD + [str(os.getpid())] + command))
+        return stem
 
     def start(self):
         if self.active:
@@ -234,7 +262,7 @@ class CallRecordingManager(GObject.Object):
         calls = self.engaged_calls()
         if not self.available or not calls:
             return False
-        if self.capture_busy:
+        if self.transport_busy:
             self.start_pending = True
             return True
 
@@ -247,45 +275,75 @@ class CallRecordingManager(GObject.Object):
 
         self.recorded_calls = self.current_calls(calls) or set(calls)
         number = calls[min(self.recorded_calls)].get("number") or ""
-        self.choose_paths(directory, re.sub(r"[^0-9+]", "", number) or "unknown")
+        self.stem = self.choose_stem(directory, re.sub(r"[^0-9+]", "", number) or "unknown")
+        self.parts = []
+        self.short_parts = 0
+        self.active = True
+        self.transport_busy = True
+        run_in_background(self.audio.request_call_transport, True,
+                          on_complete=self.on_transport_ready,
+                          on_error=lambda _e: self.on_transport_ready(False))
+        return True
 
-        if not set_far_routes("on"):
-            set_far_routes("off")
-            self.ofono.emit("action-error", _("Could not start recording"))
-            return False
+    def on_transport_ready(self, hostful):
+        self.transport_busy = False
+        if not self.active:
+            # Stopped while the transport was changing.
+            self.release([], [], None)
+            return
+        if not hostful or not self.start_part():
+            self.fail(_("Could not start recording"))
+            return
+        self.monitor_id = GLib.timeout_add(MONITOR_INTERVAL_MS, self.monitor)
+        logger.info(f"[CallRecording] Recording to {self.stem}")
+        self.emit("state-changed", True)
 
+    def start_part(self):
+        index = len(self.parts) + 1
+        part = (f"{self.stem}_caller.part{index}.wav", f"{self.stem}_me.part{index}.wav")
+        self.parts.append(part)
+        self.part_started = time.monotonic()
+        # The endpoints are new after a route change, and start unmuted.
+        self.sync_mic_mute()
         previous_umask = os.umask(0o077)
         try:
-            self.spawn(["arecord", "-q", "-D", FAR_DEVICE, "-f", "S16_LE",
-                        "-r", str(SAMPLE_RATE), "-c", "2", self.far_path])
-            self.spawn(["parecord", f"--device={MIC_SOURCE}", "--file-format=wav",
-                        "--format=s16le", f"--rate={SAMPLE_RATE}", "--channels=1",
-                        self.mic_path])
+            for source, path in zip((FAR_SOURCE, NEAR_SOURCE), part):
+                self.procs.append(subprocess.Popen(
+                    ORPHAN_GUARD + [str(os.getpid()), "parecord", f"--device={source}",
+                                    "--file-format=wav", "--format=s16le",
+                                    f"--rate={SAMPLE_RATE}", "--channels=1", path]))
         except OSError as e:
             logger.error(f"[CallRecording] Start failed: {e}")
-            self.stop()
-            self.ofono.emit("action-error", _("Could not start recording"))
             return False
         finally:
             os.umask(previous_umask)
-
-        self.monitor_id = GLib.timeout_add_seconds(MONITOR_INTERVAL_SECONDS, self.monitor)
-        logger.info(f"[CallRecording] Recording to {self.merged_path}")
-        self.emit("state-changed", True)
         return True
 
+    def sync_mic_mute(self):
+        if self.active:
+            self.audio.mute_source(NEAR_SOURCE, self.audio.mic_muted)
+
     def monitor(self):
-        failed = [proc for proc in self.procs if proc.poll() is not None]
-        if not failed:
+        if all(proc.poll() is None for proc in self.procs):
             return GLib.SOURCE_CONTINUE
-        for proc in failed:
-            logger.error(f"[CallRecording] {proc.args[len(ORPHAN_GUARD) + 1]} "
-                         f"exited with {proc.returncode}")
+        if time.monotonic() - self.part_started < SHORT_PART_SECONDS:
+            self.short_parts += 1
+        else:
+            self.short_parts = 0
+        # Both sides restart together, so that they stay aligned.
+        procs, self.procs = self.procs, []
+        stop_capture(procs)
+        if self.short_parts < MAX_SHORT_PARTS and self.start_part():
+            logger.info(f"[CallRecording] Call audio was recreated, part {len(self.parts)}")
+            return GLib.SOURCE_CONTINUE
         self.monitor_id = 0
+        self.fail(_("Call recording stopped unexpectedly"))
+        return GLib.SOURCE_REMOVE
+
+    def fail(self, message):
         self.suppressed_calls |= self.recorded_calls
         self.stop()
-        self.ofono.emit("action-error", _("Call recording stopped unexpectedly"))
-        return GLib.SOURCE_REMOVE
+        self.ofono.emit("action-error", message)
 
     def stop(self):
         if not self.active:
@@ -293,29 +351,31 @@ class CallRecordingManager(GObject.Object):
         if self.monitor_id:
             GLib.source_remove(self.monitor_id)
             self.monitor_id = 0
-        procs = self.procs
-        self.procs = []
+        procs, self.procs = self.procs, []
+        parts, self.parts = self.parts, []
+        self.active = False
         self.recorded_calls = set()
-        for proc in procs:
-            if proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
         logger.info("[CallRecording] Stopped")
         self.emit("state-changed", False)
-        paths = (self.far_path, self.mic_path, self.merged_path)
-        self.capture_busy = True
+        if not self.transport_busy:
+            self.release(procs, parts, self.stem)
+
+    def release(self, procs, parts, stem):
+        self.transport_busy = True
+
+        def work():
+            stop_capture(procs)
+            self.audio.request_call_transport(False)
 
         def released(*_args):
-            self.on_capture_released(paths)
+            self.transport_busy = False
+            if parts:
+                output_format = self.gsettings_mgr.gsettings.get_string("call-recording-format")
+                run_in_background(finish_recording, parts, stem, output_format)
+            if self.start_pending:
+                self.start_pending = False
+                self.start()
+            else:
+                self.on_calls_changed()
 
-        run_in_background(release_capture, procs, on_complete=released, on_error=released)
-
-    def on_capture_released(self, paths):
-        self.capture_busy = False
-        output_format = self.gsettings_mgr.gsettings.get_string("call-recording-format")
-        run_in_background(finish_recording, *paths, output_format,
-                          on_error=lambda e: logger.error(f"[CallRecording] Finish failed: {e}"))
-        if self.start_pending:
-            self.start_pending = False
-            self.start()
-        else:
-            self.on_calls_changed()
+        run_in_background(work, on_complete=released, on_error=released)

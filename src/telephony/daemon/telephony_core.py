@@ -110,7 +110,8 @@ class TelephonyCore:
         self.mms.connect("message-received", self.on_mms_received)
 
         self.call_audio = CallAudioManager(self.ofono, self.ofono.audio, self.gsettings_mgr)
-        self.call_recording = CallRecordingManager(self.ofono, self.gsettings_mgr)
+        self.call_recording = CallRecordingManager(
+            self.ofono, self.call_audio, self.gsettings_mgr)
         self.callaudiod_dbus = CallAudiodDBusService(self.ofono, self.call_audio)
 
         self.dbus_daemon = TelephonyDaemonDBus(self, self.db, self.ofono, self.eds)

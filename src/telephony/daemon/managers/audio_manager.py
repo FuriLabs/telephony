@@ -6,6 +6,7 @@
 # Alaraajavamma <aki@urheiluaki.fi>
 
 import os
+import subprocess
 import threading
 from contextlib import contextmanager
 
@@ -23,6 +24,8 @@ FALLBACK_MEDIA_VOLUME = 0.5
 AUDIO_MANAGER_CARD = "audio-manager-card"
 AUDIO_MANAGER_SINK = "audio-manager-output"
 AUDIO_MANAGER_SOURCE = "audio-manager-input"
+AUDIO_MANAGER_MESSAGE_PATH = "/audio-manager-card"
+MESSAGE_TIMEOUT_SECONDS = 10
 DROID_CARD = "droid_card.primary"
 DROID_SINK = "sink.primary_output"
 DROID_SOURCE = "source.primary_input"
@@ -248,6 +251,32 @@ class TelephonyAudioManager:
                 self.on_profile_change()
             except Exception as e:
                 logger.error(f"[Audio] Profile change callback failed: {e}")
+
+    def request_call_transport(self, hostful):
+        """Move the call to host PCM, or back to the module's choice. Blocks, so run it in a thread."""
+        message = "call-transport-hostful" if hostful else "call-transport-auto"
+        try:
+            # pulsectl can't send messages.
+            result = subprocess.run(
+                ["pactl", "send-message", AUDIO_MANAGER_MESSAGE_PATH, message],
+                capture_output=True, text=True, timeout=MESSAGE_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            logger.warning(f"[Audio] {message}: {e}")
+            return False
+        if result.returncode != 0:
+            logger.warning(f"[Audio] {message}: {result.stderr.strip()}")
+            return False
+        logger.info(f"[Audio] {message}: transport is {result.stdout.strip()}")
+        return True
+
+    def mute_source(self, name, muted):
+        try:
+            with self.pulse() as pulse:
+                source = self.lookup_source(pulse, name)
+                if source and bool(source.mute) != muted:
+                    pulse.source_mute(source.index, muted)
+        except Exception as e:
+            logger.error(f"[Audio] Mute {name} failed: {e}")
 
     def pick_route_port(self, sink, mode):
         candidates = {
