@@ -107,6 +107,11 @@ DAEMON_INTERFACE_XML = """
       <arg type="s" name="number" direction="in"/>
       <arg type="i" name="msg_id" direction="in"/>
     </method>
+    <method name="SetMessageFavorite">
+      <arg type="i" name="msg_id" direction="in"/>
+      <arg type="b" name="favorite" direction="in"/>
+      <arg type="b" name="success" direction="out"/>
+    </method>
     <method name="SaveDraft">
       <arg type="s" name="number" direction="in"/>
       <arg type="s" name="text" direction="in"/>
@@ -833,6 +838,7 @@ class TelephonyDaemonDBus:
             "DeleteConversation": self.handle_deleteconversation,
             "MarkThreadAsRead": self.handle_markthreadasread,
             "MarkConversationUnread": self.handle_markconversationunread,
+            "SetMessageFavorite": self.handle_setmessagefavorite,
             "SaveDraft": self.handle_savedraft,
             "RescheduleMessage": self.handle_reschedulemessage,
             "RetryMessage": self.handle_retrymessage,
@@ -1110,6 +1116,11 @@ class TelephonyDaemonDBus:
             return
         self.run_task_then_reply(
             invocation, lambda: self.db.mark_conversation_unread_from_message(number, msg_id))
+
+    def handle_setmessagefavorite(self, parameters, invocation):
+        msg_id, favorite = parameters.unpack()
+        success = bool(self.db and self.db.set_message_favorite(msg_id, favorite))
+        invocation.return_value(GLib.Variant("(b)", (success,)))
 
     def handle_savedraft(self, parameters, invocation):
         number, text, attachments_json = parameters.unpack()

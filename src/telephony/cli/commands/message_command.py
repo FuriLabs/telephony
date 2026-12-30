@@ -84,6 +84,17 @@ def cmd_conversation_del(args):
     print(f"Deleted conversation {args.number}.")
 
 
+def cmd_message_favorite(args):
+    proxy = get_proxy()
+    wanted = not args.remove
+    res = proxy.call_sync("SetMessageFavorite", GLib.Variant("(ib)", (args.msg_id, wanted)),
+                          Gio.DBusCallFlags.NONE, -1, None)
+    if not res.unpack()[0]:
+        print(f"No message {args.msg_id} to mark.")
+        return
+    print(f"{"Unmarked" if args.remove else "Marked"} message {args.msg_id}.")
+
+
 def cmd_mark_read(args):
     proxy = get_proxy()
     proxy.call_sync("MarkThreadAsRead", GLib.Variant("(s)", (args.number,)), Gio.DBusCallFlags.NONE, -1, None)
@@ -152,6 +163,11 @@ def setup_parsers(subparsers):
     p_cdel = subparsers.add_parser("conversation-del", help="Delete a conversation thread")
     p_cdel.add_argument("number", type=str)
     p_cdel.set_defaults(func=cmd_conversation_del)
+
+    p_fav = subparsers.add_parser("message-favorite", help="Mark a message as a favorite")
+    p_fav.add_argument("msg_id", type=int)
+    p_fav.add_argument("--remove", action="store_true", help="Remove the mark instead")
+    p_fav.set_defaults(func=cmd_message_favorite)
 
     p_markread = subparsers.add_parser("mark-read", help="Mark a conversation as read")
     p_markread.add_argument("number", type=str)

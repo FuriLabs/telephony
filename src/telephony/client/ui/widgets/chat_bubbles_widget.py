@@ -90,8 +90,14 @@ class ChatBubbleFactory:
         lbl_ticks = Gtk.Label(css_classes=["chat-time", "chat-bubble-ticks"], xalign=1)
         lbl_ticks.set_visible(False)
 
+        icon_favorite = Gtk.Image.new_from_icon_name("starred-symbolic")
+        icon_favorite.set_pixel_size(12)
+        icon_favorite.add_css_class("chat-time")
+        icon_favorite.set_visible(False)
+
         meta_box.append(lbl_sender)
         meta_box.append(icon_fail)
+        meta_box.append(icon_favorite)
         meta_box.append(lbl_ticks)
         meta_box.append(lbl_time)
         bubble.append(meta_box)
@@ -114,10 +120,12 @@ class ChatBubbleFactory:
             "root": row, "bubble": bubble, "media_box": media_box,
             "lbl_msg": lbl_msg, "lbl_time": lbl_time, "lbl_sender": lbl_sender,
             "icon_fail": icon_fail, "lbl_ticks": lbl_ticks,
+            "icon_favorite": icon_favorite,
             "btn_menu": btn_menu, "menu_ctx": None
         }
         group = Gio.SimpleActionGroup()
-        for key in ("copy", "copy-number", "add-contact", "reschedule", "forward", "unread", "delete"):
+        for key in ("copy", "copy-number", "add-contact", "reschedule", "forward", "unread",
+                    "favorite", "delete"):
             action = Gio.SimpleAction.new(key, None)
             action.connect("activate", lambda a, param, k=key: ChatBubbleFactory.safe_run(
                 lambda: ChatBubbleFactory.run_menu_action(widgets, k.replace("-", "_")), "Menu action failed"))
@@ -151,6 +159,9 @@ class ChatBubbleFactory:
         if found_number is not None:
             menu.append(_("Copy Number"), "bubble.copy-number")
         menu.append(_("Forward"), "bubble.forward")
+        if ctx["favorite_cb"] is not None:
+            menu.append(_("Remove Favorite") if ctx["is_favorite"] else _("Favorite"),
+                        "bubble.favorite")
         if item.direction == "incoming":
             menu.append(_("Mark as Unread"), "bubble.unread")
         menu.append(_("Delete"), "bubble.delete")
@@ -181,6 +192,10 @@ class ChatBubbleFactory:
         elif action == "unread":
             if ctx["unread_cb"]:
                 GLib.timeout_add(50, lambda: ctx["unread_cb"](item.id) or False)
+        elif action == "favorite":
+            if ctx["favorite_cb"]:
+                wanted = not ctx["is_favorite"]
+                GLib.timeout_add(50, lambda: ctx["favorite_cb"](item.id, wanted) or False)
         elif action == "add_contact":
             cb = ctx["add_contact_cb"]
             if cb:
@@ -212,7 +227,7 @@ class ChatBubbleFactory:
         }
 
     @staticmethod
-    def bind(factory, list_item, delete_callback=None, contact_lookup=None, add_contact_cb=None, is_group=False, forward_callback=None, reschedule_cb=None, unread_callback=None):
+    def bind(factory, list_item, delete_callback=None, contact_lookup=None, add_contact_cb=None, is_group=False, forward_callback=None, reschedule_cb=None, unread_callback=None, favorite_callback=None):
         if list_item.get_child() is None:
             return
 
@@ -360,6 +375,8 @@ class ChatBubbleFactory:
                     target_w["lbl_ticks"].set_visible(True)
                     target_w["lbl_time"].set_text(item.display_time)
 
+        target_w["icon_favorite"].set_visible(bool(item.is_favorite))
+
         target_w["menu_ctx"] = {
             "item": item,
             "delete_cb": delete_callback,
@@ -368,6 +385,8 @@ class ChatBubbleFactory:
             "unread_cb": unread_callback,
             "add_contact_cb": add_contact_cb if show_add_contact else None,
             "sender_num": add_contact_num,
+            "favorite_cb": favorite_callback,
+            "is_favorite": bool(item.is_favorite),
         }
 
     @staticmethod

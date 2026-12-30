@@ -151,7 +151,7 @@ class ConversationItem(GObject.Object):
 
 class MessageItem(GObject.Object):
 
-    def __init__(self, msg_id, direction, body, timestamp, status, is_divider=False, subject=None, attachments=None, sender=None, scheduled_timestamp=None):
+    def __init__(self, msg_id, direction, body, timestamp, status, is_divider=False, subject=None, attachments=None, sender=None, scheduled_timestamp=None, is_favorite=False):
         super().__init__()
         self.id = msg_id
         self.direction = direction
@@ -159,6 +159,7 @@ class MessageItem(GObject.Object):
         self.timestamp = timestamp
         self.status = status
         self.is_divider = is_divider
+        self.is_favorite = is_favorite
 
         self.sender = sender if sender else "Unknown"
 

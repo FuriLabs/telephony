@@ -140,6 +140,14 @@ class DaemonClient:
         self.call_with_reply("MarkConversationUnread", params,
                              lambda reply: callback(reply is not None))
 
+    def set_message_favorite(self, msg_id, favorite, callback=None):
+        params = GLib.Variant("(ib)", (msg_id, favorite))
+        if callback is None:
+            self.call_async("SetMessageFavorite", params)
+            return
+        self.call_with_reply("SetMessageFavorite", params,
+                             lambda reply: callback(bool(reply and reply[0])))
+
     def reschedule_message(self, msg_id, timestamp, callback=None):
         params = GLib.Variant("(is)", (msg_id, timestamp))
         if callback is None:

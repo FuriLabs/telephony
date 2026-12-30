@@ -226,6 +226,10 @@ class DatabaseManager(GObject.Object):
                     logger.info("[DB] Upgrading messages schema: Adding 'scheduled_timestamp'")
                     c.execute("ALTER TABLE messages ADD COLUMN scheduled_timestamp TEXT DEFAULT NULL")
 
+                if "is_favorite" not in cols:
+                    logger.info("[DB] Upgrading messages schema: Adding 'is_favorite'")
+                    c.execute("ALTER TABLE messages ADD COLUMN is_favorite INTEGER DEFAULT 0")
+
                 self.conn_messages.commit()
         except Exception as e:
             logger.error(f"[DB] Schema Upgrade Error: {e}")
@@ -799,7 +803,17 @@ class DatabaseManager(GObject.Object):
             logger.error(f"[DB] Update Schedule Error: {e}")
             return False
 
-    def get_conversations(self, query=None, limit=50, offset=0, filter_type="all"):
+    def get_conversations(self, query=None, limit=50, offset=0, filters=(), favorite_ids=()):
+        """Latest message per thread, narrowed by any combination of filter names.
+
+        Filters combine, so asking for both halves of one axis (group and individual)
+        is a contradiction the caller has to avoid: it returns nothing, correctly.
+
+        A thread counts as a favorite either because it was marked as one, which only
+        the window knows about, or because a message inside it was starred, which only
+        the database knows about. The caller passes the first in so one query can
+        answer both.
+        """
         try:
             with self.lock:
                 c = self.conn_messages.cursor()
@@ -817,26 +831,38 @@ class DatabaseManager(GObject.Object):
                     )
                 '''
 
-                if filter_type == "unread":
+                if "unread" in filters:
                     base_query += " AND (SELECT COUNT(*) FROM messages WHERE remote_number = m.remote_number AND status = 'unread' AND direction='incoming') > 0"
-                elif filter_type == "group":
+                if "group" in filters:
                     base_query += " AND m.remote_number LIKE '%,%'"
-                elif filter_type == "individual":
+                if "individual" in filters:
                     base_query += " AND m.remote_number NOT LIKE '%,%'"
-                elif filter_type == "alphabetical":
+                if "service" in filters:
                     base_query += " AND m.remote_number GLOB '*[a-zA-Z]*'"
+
+                params = []
+                if "favorite" in filters:
+                    starred = ("EXISTS (SELECT 1 FROM messages f WHERE f.remote_number ="
+                               " m.remote_number AND f.is_favorite = 1)")
+                    marked = list(favorite_ids)
+                    if marked:
+                        placeholders = ",".join("?" * len(marked))
+                        base_query += f" AND ({starred} OR m.remote_number IN ({placeholders}))"
+                        params.extend(marked)
+                    else:
+                        base_query += f" AND {starred}"
 
                 base_query += " ORDER BY m.timestamp DESC, m.id DESC"
 
-                needs_contact_filter = filter_type in ("saved", "unknown")
+                needs_contact_filter = "saved" in filters or "unknown" in filters
 
                 if not needs_contact_filter:
                     base_query += " LIMIT ? OFFSET ?"
-                    c.execute(base_query, (limit, offset))
+                    c.execute(base_query, params + [limit, offset])
                     rows = c.fetchall()
                     return rows
 
-                c.execute(base_query)
+                c.execute(base_query, params)
                 all_rows = c.fetchall()
 
                 filtered_rows = []
@@ -857,10 +883,11 @@ class DatabaseManager(GObject.Object):
                         if norm in contact_map:
                             is_saved = True
 
-                    if filter_type == "saved" and is_saved:
-                        filtered_rows.append(r)
-                    elif filter_type == "unknown" and not is_saved:
-                        filtered_rows.append(r)
+                    if "saved" in filters and not is_saved:
+                        continue
+                    if "unknown" in filters and is_saved:
+                        continue
+                    filtered_rows.append(r)
 
                 return filtered_rows[offset:offset+limit]
         except Exception as e:
@@ -946,21 +973,21 @@ class DatabaseManager(GObject.Object):
 
                 remote_number, target_ts = target
 
-                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp
+                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp, is_favorite
                              FROM messages
                              WHERE remote_number=? AND timestamp <= ? AND id != ?
                              ORDER BY timestamp DESC, id DESC LIMIT ?''',
                           (remote_number, target_ts, msg_id, limit_before))
                 before = c.fetchall()
 
-                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp
+                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp, is_favorite
                              FROM messages
                              WHERE remote_number=? AND timestamp >= ? AND id != ?
                              ORDER BY timestamp ASC, id ASC LIMIT ?''',
                           (remote_number, target_ts, msg_id, limit_after))
                 after = c.fetchall()
 
-                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp
+                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp, is_favorite
                              FROM messages WHERE id=?''', (msg_id,))
                 current = c.fetchall()
 
@@ -971,7 +998,8 @@ class DatabaseManager(GObject.Object):
                         r[0], r[1], r[2], r[3], r[4], r[5],
                         json.loads(r[6]) if r[6] else [],
                         r[7] if len(r) > 7 else "Unknown",
-                        r[8] if len(r) > 8 else None
+                        r[8] if len(r) > 8 else None,
+                        bool(r[9]) if len(r) > 9 else False
                     )
                     for r in full_list
                 ]
@@ -988,7 +1016,7 @@ class DatabaseManager(GObject.Object):
 
             with self.lock:
                 c = self.conn_messages.cursor()
-                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp
+                c.execute('''SELECT id, direction, body, timestamp, status, subject, attachments, sender, scheduled_timestamp, is_favorite
                              FROM messages WHERE remote_number=?
                              ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?''', (norm_number, limit, offset))
 
@@ -998,7 +1026,8 @@ class DatabaseManager(GObject.Object):
                         r[0], r[1], r[2], r[3], r[4], r[5],
                         json.loads(r[6]) if r[6] else [],
                         r[7] if len(r) > 7 else "Unknown",
-                        r[8] if len(r) > 8 else None
+                        r[8] if len(r) > 8 else None,
+                        bool(r[9]) if len(r) > 9 else False
                     )
                     for r in raw_rows
                 ]
@@ -1048,6 +1077,41 @@ class DatabaseManager(GObject.Object):
             GLib.idle_add(self.emit, "messages-updated", norm_number, "status")
         except Exception as e:
             logger.error(f"[DB] Mark Unread Error: {e}")
+
+    def set_message_favorite(self, message_id, favorite):
+        """Star or unstar one message. Returns whether a row actually changed."""
+        if self.refuse_write("set_message_favorite"):
+            return False
+        try:
+            with self.lock:
+                c = self.conn_messages.cursor()
+                c.execute("SELECT remote_number FROM messages WHERE id=?", (message_id,))
+                row = c.fetchone()
+                if not row:
+                    return False
+
+                c.execute("UPDATE messages SET is_favorite=? WHERE id=?",
+                          (1 if favorite else 0, message_id))
+                self.conn_messages.commit()
+                number = str(row[0])
+            GLib.idle_add(self.emit, "messages-updated", number, "status")
+            return True
+        except Exception as e:
+            logger.error(f"[DB] Set Message Favorite Error: {e}")
+            return False
+
+    def get_favorite_messages(self, limit=100):
+        """Every starred message, newest first, in the shape the search results use."""
+        try:
+            with self.lock:
+                c = self.conn_messages.cursor()
+                c.execute("SELECT remote_number, body, timestamp, id FROM messages"
+                          " WHERE is_favorite=1 ORDER BY timestamp DESC, id DESC LIMIT ?",
+                          (limit,))
+                return c.fetchall()
+        except Exception as e:
+            logger.error(f"[DB] Get Favorite Messages Error: {e}")
+            return []
 
     def get_unread_count(self, number):
         try:

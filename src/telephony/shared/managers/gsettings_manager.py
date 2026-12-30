@@ -121,6 +121,28 @@ class GSettingsManager:
             return
         self.set_setting("muted_conversations", json.dumps(current))
 
+    def get_favorite_conversations(self):
+        try:
+            val = self.get_setting("favorite_conversations")
+            if val:
+                return json.loads(val)
+        except Exception as e:
+            logger.error(f"[GSettings] Get Favorite Conversations Error: {e}")
+        return []
+
+    def is_conversation_favorite(self, conversation_id):
+        return conversation_id in self.get_favorite_conversations()
+
+    def set_conversation_favorite(self, conversation_id, favorite):
+        current = self.get_favorite_conversations()
+        if favorite and conversation_id not in current:
+            current.append(conversation_id)
+        elif not favorite and conversation_id in current:
+            current.remove(conversation_id)
+        else:
+            return
+        self.set_setting("favorite_conversations", json.dumps(current))
+
     def get_reject_call_messages(self):
         try:
             val = self.get_setting("reject_call_messages")

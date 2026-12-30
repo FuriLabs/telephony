@@ -349,8 +349,39 @@ class ChatPage(Gtk.Box):
                                is_group=self.is_group,
                                forward_callback=self.on_forward_message,
                                reschedule_cb=self.on_reschedule_message,
-                               unread_callback=self.on_mark_unread
+                               unread_callback=self.on_mark_unread,
+                               favorite_callback=self.on_message_favorite
                                )
+
+    def on_message_favorite(self, message_id, favorite):
+        """Star one message, and put its row back carrying the new state."""
+        def done(success):
+            if not success:
+                logger.warning(f"[ChatPage] Starring message {message_id} was refused")
+                return
+            self.restar_message(message_id, favorite)
+
+        self.app_window.daemon.set_message_favorite(message_id, favorite, done)
+
+    def restar_message(self, message_id, favorite):
+        """Replace the row's item with one that knows it is starred.
+
+        The mark is drawn from the item rather than from a set held beside the list,
+        so there is nothing that can be loaded in the wrong order or go stale: a row
+        that exists carries its own answer.
+        """
+        for i in range(self.store.get_n_items()):
+            item = self.store.get_item(i)
+            if item.id != message_id:
+                continue
+
+            replacement = MessageItem(item.id, item.direction, item.body, item.timestamp,
+                                      item.status, subject=item.subject,
+                                      attachments=item.attachments, sender=item.sender,
+                                      scheduled_timestamp=item.scheduled_timestamp,
+                                      is_favorite=favorite)
+            self.store.splice(i, 1, [replacement])
+            return
 
     def on_mark_unread(self, message_id):
         def done(_result):
@@ -473,7 +504,7 @@ class ChatPage(Gtk.Box):
             att = m[6] if len(m) > 6 else []
             sender_val = m[7] if len(m) > 7 else "Unknown"
             sched_ts = m[8] if len(m) > 8 else None
-            new_items.append(MessageItem(msg_id, m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts))
+            new_items.append(MessageItem(msg_id, m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts, is_favorite=m[9] if len(m) > 9 else False))
 
         if not new_items:
             self.is_fetching_older = False
@@ -501,7 +532,6 @@ class ChatPage(Gtk.Box):
         try:
             limit = max(50, self.initial_unread_count + 10)
             msgs = self.db.get_chat_messages(self.number, limit=limit + 1, offset=0)
-
             draft_msg = None
             if msgs:
                 drafts = [m for m in msgs if m[4] == "draft"]
@@ -557,7 +587,7 @@ class ChatPage(Gtk.Box):
             sender_val = m[7] if len(m) > 7 else "Unknown"
             sched_ts = m[8] if len(m) > 8 else None
 
-            items.append(MessageItem(msg_id, m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts))
+            items.append(MessageItem(msg_id, m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts, is_favorite=m[9] if len(m) > 9 else False))
 
             if self.target_highlight_id and msg_id == self.target_highlight_id:
                 target_index = len(items) - 1
@@ -735,6 +765,10 @@ class ChatPage(Gtk.Box):
     def conversation_id(self):
         return conversation_id(self.recipients if self.is_group else self.number)
 
+    def on_favorite_toggled(self, row, _pspec):
+        self.app_window.gsettings_mgr.set_conversation_favorite(self.conversation_id(), row.get_active())
+        self.db.emit("messages-updated", "", "status")
+
     def on_mute_toggled(self, row, _pspec):
         muted = row.get_active()
         self.app_window.gsettings_mgr.set_conversation_muted(self.conversation_id(), muted)
@@ -762,6 +796,15 @@ class ChatPage(Gtk.Box):
             box.append(lbl)
             box.append(entry)
             box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+
+        self.sw_favorite = Adw.SwitchRow(title=_("Favorite This Chat"))
+        self.sw_favorite.set_subtitle(_("Kept under the favorites filter in the message list"))
+        self.sw_favorite.set_active(self.app_window.gsettings_mgr.is_conversation_favorite(
+            self.conversation_id()))
+        self.own_signals.append((self.sw_favorite, self.sw_favorite.connect("notify::active", self.on_favorite_toggled)))
+        grp_favorite = Adw.PreferencesGroup()
+        grp_favorite.add(self.sw_favorite)
+        box.append(grp_favorite)
 
         self.sw_mute = Adw.SwitchRow(title=_("Mute This Chat"))
         self.sw_mute.set_subtitle(_("Messages arrive without a notification"))
@@ -1020,7 +1063,7 @@ class ChatPage(Gtk.Box):
                 att = m[6] if len(m) > 6 else []
                 sender_val = m[7] if len(m) > 7 else "Unknown"
                 sched_ts = m[8] if len(m) > 8 else None
-                items.append(MessageItem(m[0], m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts))
+                items.append(MessageItem(m[0], m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts, is_favorite=m[9] if len(m) > 9 else False))
 
             self.store.splice(0, 0, items)
 
@@ -1047,7 +1090,8 @@ class ChatPage(Gtk.Box):
                     continue
                 replacement = MessageItem(item.id, item.direction, item.body, item.timestamp, new_status,
                                           subject=item.subject, attachments=item.attachments,
-                                          sender=item.sender, scheduled_timestamp=item.scheduled_timestamp)
+                                          sender=item.sender, scheduled_timestamp=item.scheduled_timestamp,
+                                          is_favorite=item.is_favorite)
                 self.store.splice(i, 1, [replacement])
                 changed = True
 
@@ -1226,7 +1270,7 @@ class ChatPage(Gtk.Box):
 
                 sched_ts = m[8] if len(m) > 8 else None
 
-                item = MessageItem(mid, m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts)
+                item = MessageItem(mid, m[1], m[2], m[3], m[4], subject=subject, attachments=att, sender=sender_val, scheduled_timestamp=sched_ts, is_favorite=m[9] if len(m) > 9 else False)
                 items.append(item)
 
                 if mid == msg_id:
@@ -1403,7 +1447,8 @@ class ChatPage(Gtk.Box):
                                      subject=m[5] if len(m) > 5 else None,
                                      attachments=m[6] if len(m) > 6 else [],
                                      sender=m[7] if len(m) > 7 else "Unknown",
-                                     scheduled_timestamp=m[8] if len(m) > 8 else None))
+                                     scheduled_timestamp=m[8] if len(m) > 8 else None,
+                                     is_favorite=m[9] if len(m) > 9 else False))
 
         anchor_value = self.v_adj.get_value()
         self.store.splice(0, 0, items)
