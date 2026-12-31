@@ -62,6 +62,11 @@ class TelephonyAudioManager:
         self._pre_max_vol = None
         self._pre_max_sink_name = None
 
+        self._fb_boost_owners = 0
+        self._fb_proxy_handler = None
+        self._fb_boost_events = set()
+        self._watch_feedback_server()
+
         self._pre_call_vol = None
         self._pre_call_sink_name = None
         self._pre_call_port = None
@@ -646,6 +651,16 @@ class TelephonyAudioManager:
 
     def force_max_feedback(self, restore=False):
         if restore:
+            if self._fb_boost_owners > 0:
+                self._fb_boost_owners -= 1
+
+            if self._fb_boost_owners > 0:
+                logger.debug(
+                    f"[Audio] Feedback boost still held by {self._fb_boost_owners} owner(s), not restoring yet"
+                )
+                return
+
+            restored = False
             try:
                 if self._pre_max_fb_profile:
                     set_feedbackd_profile(self._pre_max_fb_profile)
@@ -668,18 +683,29 @@ class TelephonyAudioManager:
                         if self._pre_max_mute is not None:
                             pulse.sink_mute(sink.index, self._pre_max_mute)
                             self._pre_max_mute = None
+                            restored = True
 
                         if self._pre_max_vol is not None:
                             pulse.volume_set_all_chans(sink, self._pre_max_vol)
                             self._pre_max_vol = None
+                            restored = True
 
                         self._pre_max_sink_name = None
-                        logger.info(f"[Audio] Restored volume state on sink: {sink.name}")
+                        if restored:
+                            logger.info(f"[Audio] Restored volume state on sink: {sink.name}")
+                        else:
+                            logger.debug(f"[Audio] Nothing to restore on sink: {sink.name}")
                     else:
                         logger.warning("[Audio] Could not find sink to restore volume.")
             except Exception as e:
                 logger.error(f"[Audio] Restore volume failed: {e}")
             return
+
+        if self.voice_profile_active:
+            logger.debug("[Audio] Call is active, leaving the sink volume to the call volume handling")
+            return
+
+        self._fb_boost_owners += 1
 
         if self._pre_max_fb_profile is not None:
             logger.debug("[Audio] Force max feedback already active, skipping state save.")
@@ -715,3 +741,79 @@ class TelephonyAudioManager:
                     logger.warning("[Audio] Default sink not found for max feedback")
         except Exception as e:
             logger.error(f"[Audio] Force max feedback pulse error: {e}")
+
+    def _watch_feedback_server(self):
+        """A server that died reports no end, so take the end from the bus. The
+        proxy's name owner drops to None when feedbackd leaves and is set again
+        when the next feedback activates it.
+        """
+        if not self.lfb_available:
+            return
+
+        try:
+            proxy = Lfb.get_proxy()
+            if proxy is None:
+                return
+
+            self._fb_proxy_handler = proxy.connect(
+                "notify::g-name-owner", self._on_feedback_owner_changed
+            )
+        except Exception as e:
+            logger.warning(f"[Audio] Could not watch the feedback server: {e}")
+
+    def _on_feedback_owner_changed(self, proxy, _pspec):
+        if proxy.get_name_owner() is not None:
+            return
+
+        self._fb_boost_events.clear()
+
+        if self._fb_boost_owners == 0:
+            return
+
+        logger.warning(
+            f"[Audio] Feedback server is gone, restoring volume for "
+            f"{self._fb_boost_owners} held boost(s)"
+        )
+
+        while self._fb_boost_owners > 0:
+            self.force_max_feedback(restore=True)
+
+    def end_feedback_boost(self):
+        if self._fb_boost_owners == 0:
+            return
+
+        self.force_max_feedback(restore=True)
+
+    def hold_boost_for_event(self, event):
+        """libfeedback has no finished signal, but LfbEvent carries a state
+        property, so notify::state reports the move to ENDED or ERRORED. The
+        event has to stay referenced for that to happen at all: a throwaway
+        event is collected long before the sound is over.
+        """
+        if event is None:
+            return
+
+        event.set_timeout(-1)
+
+        self.force_max_feedback()
+        self.watch_feedback_event(event)
+
+    def watch_feedback_event(self, event):
+        if event is None or self._fb_boost_owners == 0:
+            return
+
+        self._fb_boost_events.add(event)
+        event.connect("notify::state", self._on_boost_event_state)
+
+    def _on_boost_event_state(self, event, _pspec):
+        if event not in self._fb_boost_events:
+            return
+
+        if event.get_state() not in (Lfb.EventState.ENDED, Lfb.EventState.ERRORED):
+            return
+
+        self._fb_boost_events.discard(event)
+
+        reason = event.get_end_reason()
+        logger.debug(f"[Audio] Feedback event ended (reason={reason}), restoring volume")
+        self.end_feedback_boost()

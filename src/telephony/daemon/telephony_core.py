@@ -97,6 +97,7 @@ class TelephonyCore:
         self.db = DatabaseManager(self.eds, self.gsettings_mgr, owns_writes=True)
         self.eds.set_db(self.db, self.gsettings_mgr)
         self.ofono = OfonoManager(self.db, self.gsettings_mgr)
+        self.notification_manager.audio = self.ofono.audio
 
         self.ringback = RingbackManager(self.ofono, self.gsettings_mgr)
 
@@ -279,26 +280,16 @@ class TelephonyCore:
         return number == active or normalize_number(number) == active
 
     def on_incoming_message(self, _ofono_obj, number, body):
-        priority_list = self.gsettings_mgr.get_notification_override_dnd_bypass_contacts_messages()
-        try:
-            norm_sender = normalize_number(number)
-            for p in priority_list:
-                p_num = normalize_number(p.get("number", ""))
-                if p_num and p_num == norm_sender:
-                    logger.info(f"[Priority] SMS from {number} - forcing MAX volume")
-                    self.notification_manager.audio.force_max_feedback()
-                    GLib.timeout_add_seconds(1, lambda: self.notification_manager.audio.force_max_feedback() or False)
-                    GLib.timeout_add_seconds(5, lambda: self.notification_manager.audio.force_max_feedback(restore=True) or False)
-                    break
-        except Exception as e:
-            logger.debug(f"Exception checking DND bypass: {e}")
+        priority = self.ofono.take_priority_message_flag(number)
 
         if self.is_chat_open(number):
             return
         if self.gsettings_mgr.is_conversation_muted(conversation_id(number)):
-            logger.debug(f"[App] Muted conversation, no notification for {number}")
-            return
-        self.broadcast_notification(number, body)
+            if not priority:
+                logger.debug(f"[App] Muted conversation, no notification for {number}")
+                return
+            logger.info(f"[Priority] Muted conversation overridden for {number}")
+        self.broadcast_notification(number, body, force_max=priority)
 
     def on_mms_received(self, _mms_obj, sender, recipients, _date, body, attachments, sender_name):
         logger.info(f"MMS Received from {sender}. Recipients: {recipients}")
@@ -336,31 +327,35 @@ class TelephonyCore:
         # Allow the message view to update before deciding whether to notify.
         GLib.timeout_add(MMS_NOTIFICATION_DELAY_MS, self.process_mms_notification, chat_id, body, attachments, sender)
 
+    def is_mms_priority_sender(self, sender):
+        try:
+            priority_list = self.gsettings_mgr.get_notification_override_dnd_bypass_contacts_messages()
+            norm_sender = normalize_number(sender)
+            for p in priority_list:
+                p_num = normalize_number(p.get("number", ""))
+                if p_num and p_num == norm_sender:
+                    logger.info(f"[Priority] MMS from {sender} bypasses do not disturb")
+                    return True
+        except Exception as e:
+            logger.error(f"[Priority] MMS check failed: {e}")
+
+        return False
+
     def process_mms_notification(self, chat_id, body, attachments, real_sender=None):
         preview_text = body if body else "[Picture Message]"
 
-        if real_sender:
-            priority_list = self.gsettings_mgr.get_notification_override_dnd_bypass_contacts_messages()
-            try:
-                norm_sender = normalize_number(real_sender)
-                for p in priority_list:
-                    p_num = normalize_number(p.get("number", ""))
-                    if p_num and p_num == norm_sender:
-                        logger.info(f"[Priority] MMS from {real_sender} - forcing MAX volume")
-                        self.notification_manager.audio.force_max_feedback()
-                        GLib.timeout_add_seconds(1, lambda: self.notification_manager.audio.force_max_feedback() or False)
-                        GLib.timeout_add_seconds(5, lambda: self.notification_manager.audio.force_max_feedback(restore=True) or False)
-                        break
-            except Exception as e:
-                logger.error(f"[Priority] Check failed in MMS: {e}")
+        priority = bool(real_sender) and self.is_mms_priority_sender(real_sender)
 
         if self.is_chat_open(chat_id):
             return False
         if self.gsettings_mgr.is_conversation_muted(conversation_id(chat_id)):
-            logger.debug(f"[App] Muted conversation, no notification for {chat_id}")
-            return False
+            if not priority:
+                logger.debug(f"[App] Muted conversation, no notification for {chat_id}")
+                return False
+            logger.info(f"[Priority] Muted conversation overridden for {chat_id}")
         sender_to_show = real_sender if real_sender else chat_id
-        self.broadcast_notification(chat_id, preview_text, lookup_number=sender_to_show)
+        self.broadcast_notification(chat_id, preview_text, lookup_number=sender_to_show,
+                                    force_max=priority)
 
         return False
 
@@ -746,7 +741,7 @@ class TelephonyCore:
             names.append(contact_name if contact_name and contact_name != "Unknown" else part)
         return ", ".join(names) if names else _("Unknown")
 
-    def broadcast_notification(self, number, body, lookup_number=None):
+    def broadcast_notification(self, number, body, lookup_number=None, force_max=False):
         norm_num = normalize_number(number)
 
         target_for_name = lookup_number if lookup_number else number
@@ -792,7 +787,8 @@ class TelephonyCore:
             app_id_hint="io.furios.Telephony.Messages",
             actions=actions,
             priority=2,
-            sound_file=custom_sound
+            sound_file=custom_sound,
+            force_max=force_max
         )
 
     def on_notification_cleared(self, _ofono_obj, number):

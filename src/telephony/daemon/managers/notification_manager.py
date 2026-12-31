@@ -38,6 +38,8 @@ class NotificationManager(GObject.Object):
         self.pending_notifications = {}
         self.notify_serial = 0
 
+        self.audio = None
+
         if self.connection:
             try:
                 self.connection.signal_subscribe(
@@ -86,18 +88,24 @@ class NotificationManager(GObject.Object):
             elif re.match(r"^app\.[a-zA-Z0-9-]+$", target_action):
                 app.activate_action(target_action[4:], None)
 
-    def trigger_sound_event(self, event_name, sound_file=None):
+    def trigger_sound_event(self, event_name, sound_file=None, boost=False):
         try:
             event = Lfb.Event.new(event_name)
             if sound_file:
                 if os.path.exists(sound_file):
                     event.set_sound_file(sound_file)
 
+            if boost and self.audio is not None:
+                self.audio.hold_boost_for_event(event)
+
             event.trigger_feedback_async(None, None, None)
+            return event
         except Exception as e:
             logger.error(f"[NotificationManager] Trigger sound event failed: {e}")
+            return None
 
-    def send_notification(self, id_key, title, body, app_id_hint=APP_ID, actions=None, priority=1, sound_file=None):
+    def send_notification(self, id_key, title, body, app_id_hint=APP_ID, actions=None,
+                          priority=1, sound_file=None, force_max=False):
         if not self.connection:
             return
 
@@ -125,14 +133,14 @@ class NotificationManager(GObject.Object):
         if sound_file:
             logger.debug(f"[NotificationManager] Request to play sound: {sound_file}")
             if os.path.exists(sound_file):
-                self.trigger_sound_event("message-new-sms", sound_file)
+                self.trigger_sound_event("message-new-sms", sound_file, boost=force_max)
 
                 hints["suppress-sound"] = GLib.Variant("b", True)
                 hints["sound-name"] = GLib.Variant("s", "none")
             else:
                 logger.warning(f"[NotificationManager] Sound file not found: {sound_file}")
         elif app_id_hint == "io.furios.Telephony.Messages":
-            self.trigger_sound_event("message-new-sms")
+            self.trigger_sound_event("message-new-sms", boost=force_max)
             hints["suppress-sound"] = GLib.Variant("b", True)
             hints["sound-name"] = GLib.Variant("s", "none")
 

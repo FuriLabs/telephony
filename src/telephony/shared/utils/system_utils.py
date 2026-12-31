@@ -9,9 +9,13 @@ import datetime
 import os
 import subprocess
 import time
+import gi
 from telephony.shared.utils.log_utils import logger
 from telephony.shared.constants import DAEMON_BUS_NAME
 from gi.repository import Gio, GLib
+
+gi.require_version("Lfb", "0.0")
+from gi.repository import Lfb
 
 DAEMON_WAIT_TRIES = 20
 DAEMON_WAIT_STEP_SECONDS = 0.5
@@ -139,6 +143,9 @@ def set_feedbackd_profile(profile_name):
     try:
         settings = Gio.Settings(schema_id="org.sigxcpu.feedbackd")
         settings.set_string("profile", profile_name)
+
+        if Lfb.is_initted():
+            Lfb.set_feedback_profile(profile_name)
     except Exception as e:
         logger.warning(f"Could not write feedbackd profile: {e}")
 

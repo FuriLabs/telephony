@@ -30,7 +30,6 @@ HANGUP_GRACE_MS = 1500
 REPEATED_CALL_WINDOW_SECONDS = 300
 REPEATED_CALL_THRESHOLD = 3
 ANSWER_SWAP_DELAY_MS = 500
-EMERGENCY_FEEDBACK_RESTORE_SECONDS = 5
 SMS_RESOLVE_TIMEOUT_SECONDS = 60
 UNCLAIMED_STATE_LIMIT = 20
 DELIVERY_WATCH_LIMIT = 50
@@ -151,6 +150,8 @@ class OfonoManager(GObject.Object):
 
         self.location_manager = LocationManager()
         self.audio = TelephonyAudioManager()
+
+        self._priority_message_sender = None
         self.audio.on_profile_change = self.notify_dial_availability
         self.tmate_manager = TmateManager(self)
         self.device_lock_manager = DeviceLockManager()
@@ -919,6 +920,11 @@ class OfonoManager(GObject.Object):
         self.ussd_proxy.call("GetProperties", None, Gio.DBusCallFlags.NONE,
                              SS_REQUEST_TIMEOUT_MS, None, read, None)
 
+    def take_priority_message_flag(self, sender):
+        pending = self._priority_message_sender
+        self._priority_message_sender = None
+        return pending is not None and pending == normalize_number(sender)
+
     def check_priority_contact(self, sender):
         try:
             priority_list = self.gsettings_mgr.get_notification_override_dnd_bypass_contacts_messages()
@@ -926,39 +932,38 @@ class OfonoManager(GObject.Object):
             for p in priority_list:
                 p_num = normalize_number(p.get("number", ""))
                 if p_num and p_num == norm_sender:
-                    logger.info(f"[Priority] SMS from {sender} - forcing MAX volume")
-                    self.audio.force_max_feedback()
-                    GLib.timeout_add_seconds(1, lambda: self.audio.force_max_feedback())
-                    GLib.timeout_add_seconds(5, lambda: self.audio.force_max_feedback(restore=True))
-                    return
+                    logger.info(f"[Priority] SMS from {sender} bypasses do not disturb")
+                    return True
         except Exception as e:
             logger.error(f"[Priority] Check failed: {e}")
 
+        return False
+
     def check_repeated_message_bypass(self, sender):
         if not sender:
-            return
+            return False
         try:
             if self.gsettings_mgr.get_setting("notification_override_repeated_messages_bypass") != "true":
-                return
+                return False
 
             norm = normalize_number(sender)
             if not norm:
-                return
+                return False
             now = time.time()
             history = [t for t in self.message_history_tracker.get(norm, [])
                        if now - t <= REPEATED_MESSAGES_WINDOW_SECONDS]
             history.append(now)
             self.message_history_tracker[norm] = history
             if len(history) < REPEATED_MESSAGES_BYPASS_COUNT:
-                return
+                return False
 
-            logger.info(f"[Priority] {len(history)} messages inside the window from {norm} - forcing MAX volume")
+            logger.info(f"[Priority] {len(history)} messages inside the window from {norm} bypasses do not disturb")
             self.message_history_tracker[norm] = []
-            self.audio.force_max_feedback()
-            GLib.timeout_add_seconds(1, lambda: self.audio.force_max_feedback())
-            GLib.timeout_add_seconds(5, lambda: self.audio.force_max_feedback(restore=True))
+            return True
         except Exception as e:
             logger.error(f"[Priority] Repeated message check failed: {e}")
+
+        return False
 
     def is_priority_number(self, number):
         try:
@@ -1709,15 +1714,6 @@ class OfonoManager(GObject.Object):
             if self.db.is_blocked(msg_sender, kind="messages"):
                 return
 
-            if signal == "ImmediateMessage":
-                logger.info(f"[ImmediateMessage] Forcing full feedback profile for emergency message from {msg_sender}")
-                self.audio.force_max_feedback()
-                GLib.timeout_add_seconds(EMERGENCY_FEEDBACK_RESTORE_SECONDS,
-                                         lambda: self.audio.force_max_feedback(restore=True) or False)
-            else:
-                self.check_priority_contact(msg_sender)
-                self.check_repeated_message_bypass(msg_sender)
-
             sent_time = props.get("SentTime", "")
             if not sent_time:
                 sent_time = props.get("LocalSentTime", "")
@@ -1739,6 +1735,16 @@ class OfonoManager(GObject.Object):
                 status = "read"
 
             self.db.add_message(msg_sender, "incoming", body, status, sender=msg_sender)
+
+            if signal == "ImmediateMessage":
+                logger.info(f"[ImmediateMessage] Emergency message from {msg_sender} bypasses do not disturb")
+                self._priority_message_sender = msg_sender
+            else:
+                priority = self.check_priority_contact(msg_sender)
+                repeated = self.check_repeated_message_bypass(msg_sender)
+                if priority or repeated:
+                    self._priority_message_sender = msg_sender
+
             self.emit("incoming-message", msg_sender, body)
 
     def check_rate_limit(self, sender_clean, prefix):
